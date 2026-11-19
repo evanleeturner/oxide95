@@ -506,6 +506,49 @@ impl<'d, S: Screen> Front<'d, S> {
         rect
     }
 
+    /// `GetUpdateRect`: the whole client area, `(0, 0)` to its width and
+    /// height past the frame and caption its style names, while the window
+    /// is shown and its paint waits, the answer 1; `None` once its paint has
+    /// ended, while it is hidden, or for a window not here, the answer 0.
+    /// The desk keeps no region smaller than the client area, so the whole
+    /// is the answer, as a window just shown has it. What a 0 answer leaves
+    /// in the caller's rectangle is the caller's: the published description
+    /// names no value for it. `erase` is on the line and changes nothing, the
+    /// desk sending no `WM_ERASEBKGND`. Callers: the game file.
+    #[must_use]
+    pub fn get_update_rect(&self, window: u32, erase: u32) -> Option<Rect> {
+        let kept = {
+            let state = self.desk.state();
+            state
+                .window(window)
+                .filter(|row| row.shown && !state.painted.contains(&row.handle))
+                .map(|row| (row.rect, row.style))
+        };
+        let rect = kept.map(|(rect, style)| {
+            let (frame, caption) = self.frame(style);
+            let width = rect.right - rect.left - 2 * frame;
+            let height = rect.bottom - rect.top - 2 * frame - caption;
+            Rect::sized(0, 0, width.max(0), height.max(0))
+        });
+        let wrote = rect.map_or([0; 4], |rect| {
+            [
+                bits(rect.left),
+                bits(rect.top),
+                bits(rect.right),
+                bits(rect.bottom),
+            ]
+        });
+        let shown = if rect.is_some() { &wrote[..] } else { &[] };
+        self.line(
+            self.file.calls.get_update_rect,
+            &[window, erase],
+            &[],
+            shown,
+            u32::from(rect.is_some()),
+        );
+        rect
+    }
+
     /// The long `index` names: the procedure, the style, the extended
     /// style, the user's word, or a long of the class's extra bytes.
     fn long(row: &mut Window, index: i32) -> Option<&mut u32> {

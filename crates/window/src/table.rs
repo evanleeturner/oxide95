@@ -30,6 +30,7 @@ pub struct Calls {
     pub post_message: &'static str,
     pub post_quit_message: &'static str,
     pub get_message_time: &'static str,
+    pub get_update_rect: &'static str,
 }
 
 /// One file's window calls.

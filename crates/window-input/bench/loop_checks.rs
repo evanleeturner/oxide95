@@ -79,6 +79,7 @@ static WINDOW_CALLS: WindowCalls = WindowCalls {
     post_message: "USER32!PostMessageA",
     post_quit_message: "USER32!PostQuitMessage",
     get_message_time: "USER32!GetMessageTime",
+    get_update_rect: "USER32!GetUpdateRect",
 };
 static WINDOW_ROW: WindowRow = WindowRow {
     file: "loop_checks",

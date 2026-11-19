@@ -11,19 +11,21 @@
 //! Windows type. The backs: a page's, `page::Page`; a host's, through
 //! winit, `native::Native`. On the Win32 target, `user32`: no desk at all,
 //! each front the real `USER32`'s call, its windows and queue Wine's own.
+//! `GetUpdateRect` has the desk's front alone: its `user32` front comes
+//! with its first measured run under Wine.
 //!
 //! The fit a picture is shown at on a larger surface, [`Fit`], is this
 //! crate's: the drawing crate shows its picture by it, and a host's back
 //! places the pointer by the same rule, through [`PointerFit`].
 //!
-//! The 24 fronts, in [`front::Front`]: windows `RegisterClassA`,
+//! The 25 fronts, in [`front::Front`]: windows `RegisterClassA`,
 //! `CreateWindowExA`, `DestroyWindow`, `FindWindowA`, `LoadIconA`,
 //! `ShowWindow`, `SetWindowPos`, `AdjustWindowRect`, `GetWindowRect`,
 //! `GetWindowLongA`, `SetWindowLongA`, `ClientToScreen`,
 //! `ScreenToClient`, `SetFocus` and `GetSystemMetrics`; messages
 //! `DefWindowProcA`, `PeekMessageA`, `WaitMessage`, `TranslateMessage`,
-//! `DispatchMessageA`, `SendMessageA`, `PostMessageA`, `PostQuitMessage`
-//! and `GetMessageTime`. Each front's doc names its callers by file: the
+//! `DispatchMessageA`, `SendMessageA`, `PostMessageA`, `PostQuitMessage`,
+//! `GetMessageTime` and `GetUpdateRect`. Each front's doc names its callers by file: the
 //! shell, the game file, the launcher; a game's rows crate names the
 //! files.
 //!
@@ -53,7 +55,8 @@
 //! and drawing are another crate's, so an icon is a handle and nothing more;
 //! a shown window's `WM_PAINT` waits on every peek until
 //! [`desk::Desk::mark_painted`] ends it, as the drawing crate's paint calls and
-//! `DefWindowProcA` do.
+//! `DefWindowProcA` do; meanwhile `GetUpdateRect` answers its whole client
+//! area, the desk keeping no smaller region and sending no `WM_ERASEBKGND`.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.

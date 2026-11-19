@@ -37,6 +37,7 @@ static CALLS: Calls = Calls {
     post_message: "USER32!PostMessageA",
     post_quit_message: "USER32!PostQuitMessage",
     get_message_time: "USER32!GetMessageTime",
+    get_update_rect: "USER32!GetUpdateRect",
 };
 
 static ROW: Row = Row {
@@ -153,6 +154,51 @@ fn a_framed_windows_client_origin_stands_past_its_frame() {
     let popup = made(&front, 0x8000_0000, [110, 120, 640, 480]);
     assert_eq!(front.client_to_screen(popup, 4, 5), Some((114, 125)));
     assert_eq!(front.screen_to_client(popup, 114, 125), Some((4, 5)));
+}
+
+/// `GetUpdateRect` answers the whole client area, past the frame and caption,
+/// while a shown window's paint waits; 0 once `DefWindowProcA` ends the paint,
+/// while the window is hidden, or for a window not here; shown again, its
+/// paint waits again. `erase` is on the line and changes nothing.
+#[test]
+fn the_update_rectangle_is_the_whole_client_area_while_a_paint_waits() {
+    static FRAMED: Row = Row {
+        file: "test",
+        calls: &CALLS,
+        metrics: &[(4, 26), (32, 4)],
+    };
+    let desk = Desk::new(Page::new(0x400, 0x300));
+    let front = Front::new(&FRAMED, &desk);
+    assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
+    let framed = made(&front, 0x10cf_0000, [110, 120, 640, 480]);
+    let mut answers = Vec::new();
+    let lines = debug_lines(|| {
+        answers.push(front.get_update_rect(framed, 1));
+        let _ = front.def_window_proc(framed, WM_PAINT, 0, 0);
+        answers.push(front.get_update_rect(framed, 0));
+        let _ = front.show_window(framed, 0);
+        let _ = front.show_window(framed, 5);
+        answers.push(front.get_update_rect(framed, 0));
+        let _ = front.show_window(framed, 0);
+        answers.push(front.get_update_rect(framed, 0));
+        answers.push(front.get_update_rect(0x0bad_0000, 0));
+    });
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("GetUpdateRect"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!GetUpdateRect a=10020,1 o=0,0,278,1be v=1 by=window",
+            "imp.call c=USER32!GetUpdateRect a=10020,0 v=0 by=window",
+            "imp.call c=USER32!GetUpdateRect a=10020,0 o=0,0,278,1be v=1 by=window",
+            "imp.call c=USER32!GetUpdateRect a=10020,0 v=0 by=window",
+            "imp.call c=USER32!GetUpdateRect a=bad0000,0 v=0 by=window",
+        ]
+    );
+    let whole = Some(Rect::sized(0, 0, 0x278, 0x1be));
+    assert_eq!(answers, [whole, None, whole, None, None]);
 }
 
 /// How many of `turns` peeks answer a paint for `window` (0 any). The count is
