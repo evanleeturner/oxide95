@@ -11,6 +11,12 @@
 //! line a call: `c` the row's name, `a` the call's numbers, `s` the text
 //! it was given, `with` a second text, `v` its answer, `e` the error left.
 //!
+//! One USER32 call lives here too: `wsprintfA`, [`Front::format`], since
+//! its work is text through the row's code page and it makes no OS call.
+//! Its line's `c` is its import, `USER32!wsprintfA`, the crate's own: a
+//! row's [`table::Calls`] names KERNEL32's text calls alone. Its `o` is the
+//! output it stored. Its rules are the `wsprintf` module's.
+//!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.
 //! `GetUserDefaultLCID`, `IsValidCodePage` and `IsValidLocale`, imported
@@ -29,6 +35,9 @@ pub mod pages;
 pub mod table;
 #[cfg(test)]
 mod tests;
+mod wsprintf;
+
+pub use wsprintf::{Argument, MAX_BUFFER};
 
 use core::cmp::Ordering;
 use core::fmt;

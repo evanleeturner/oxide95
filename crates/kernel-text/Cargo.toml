@@ -1,7 +1,8 @@
 # The Kernel's text: the code pages, the conversions,
 # the character types, the case maps and the sort, from the game's row, behind
-# one seam. No host locale call and no target's own names: it builds for any
-# target, the browser's included.
+# one seam, and USER32's wsprintfA beside them. No host locale call and no
+# target's own names past wsprintfA's import: it builds for any target, the
+# browser's included.
 [package]
 name = "kernel_text"
 version = "0.1.0"
