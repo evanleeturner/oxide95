@@ -2,7 +2,11 @@
 //! The pads through winmm, its calls and records declared by hand, with no outside crate.
 //!
 //! winmm's own answer to anything is passed up as "nothing there": the front decides what
-//! the program hears. Every read asks for all it can, since the front writes only what the
+//! the program hears. Its three calls are found by name in `winmm.dll` at the call, never
+//! linked: a program that answers the same names itself, through a front over this back,
+//! would have its own front linked in their place, each read calling itself (measured:
+//! rust-lld bound the back's `joyGetPosEx` to the program's own `_joyGetPosEx@8`, with no
+//! error and no winmm import). Every read asks for all it can, since the front writes only what the
 //! program asked. A pad's own span is kept, so its numbers mean what the pad says they mean.
 #![allow(unsafe_code)]
 
@@ -221,29 +225,75 @@ pub use real::WinmmPads;
 mod real {
     use super::{JoyCaps, JoyInfoEx, Pads, Reading, Shape, Through, Winmm};
 
-    #[link(name = "winmm")]
+    use core::ffi::{CStr, c_char, c_void};
+    use core::mem::transmute;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn joyGetNumDevs() -> u32;
-        fn joyGetDevCapsA(device: usize, record: *mut JoyCaps, size: u32) -> u32;
-        fn joyGetPosEx(device: u32, record: *mut JoyInfoEx) -> u32;
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+
+    /// `MMSYSERR_NODRIVER`: a call's answer when the host has no winmm, or winmm no such
+    /// name; any answer but 0 is "nothing there".
+    const NO_DRIVER: u32 = 6;
+
+    /// `winmm.dll`'s handle, 0 until a call first loads it.
+    static MODULE: AtomicUsize = AtomicUsize::new(0);
+
+    /// winmm's function `name`, found in `winmm.dll` at the call; none when the host has no
+    /// winmm, or winmm no such name.
+    fn found(name: &CStr) -> Option<*const c_void> {
+        let mut module = MODULE.load(Ordering::Relaxed);
+        if module == 0 {
+            // SAFETY: a NUL-terminated literal. Two first calls at once load it twice,
+            // which only counts the module twice.
+            module = unsafe { LoadLibraryA(c"winmm.dll".as_ptr()) } as usize;
+            MODULE.store(module, Ordering::Relaxed);
+        }
+        if module == 0 {
+            return None;
+        }
+        // SAFETY: a loaded module's handle, never freed, and a NUL-terminated name.
+        let function = unsafe { GetProcAddress(module as *mut c_void, name.as_ptr()) };
+        (!function.is_null()).then_some(function)
     }
 
     struct Real;
 
     impl Winmm for Real {
         fn devices(&self) -> u32 {
-            // SAFETY: it takes nothing and has no precondition.
-            unsafe { joyGetNumDevs() }
+            let Some(function) = found(c"joyGetNumDevs") else {
+                return 0;
+            };
+            // SAFETY: winmm's `joyGetNumDevs` has this signature and no precondition.
+            unsafe { transmute::<*const c_void, unsafe extern "system" fn() -> u32>(function)() }
         }
 
         unsafe fn caps(&self, device: usize, record: *mut JoyCaps, size: u32) -> u32 {
-            // SAFETY: the trait's own.
-            unsafe { joyGetDevCapsA(device, record, size) }
+            let Some(function) = found(c"joyGetDevCapsA") else {
+                return NO_DRIVER;
+            };
+            // SAFETY: winmm's `joyGetDevCapsA` has this signature; the record is the
+            // trait's own.
+            unsafe {
+                transmute::<*const c_void, unsafe extern "system" fn(usize, *mut JoyCaps, u32) -> u32>(
+                    function,
+                )(device, record, size)
+            }
         }
 
         unsafe fn position(&self, device: u32, record: *mut JoyInfoEx) -> u32 {
-            // SAFETY: the trait's own.
-            unsafe { joyGetPosEx(device, record) }
+            let Some(function) = found(c"joyGetPosEx") else {
+                return NO_DRIVER;
+            };
+            // SAFETY: winmm's `joyGetPosEx` has this signature; the record is the trait's own.
+            unsafe {
+                transmute::<*const c_void, unsafe extern "system" fn(u32, *mut JoyInfoEx) -> u32>(
+                    function,
+                )(device, record)
+            }
         }
     }
 
