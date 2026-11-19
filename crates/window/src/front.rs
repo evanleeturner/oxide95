@@ -743,6 +743,29 @@ impl<'d, S: Screen> Front<'d, S> {
         rect
     }
 
+    /// `UpdateWindow`: a shown window whose paint waits is sent `WM_PAINT`
+    /// at once by `call`, its answer unread; the paint ends only as the
+    /// procedure ends it, as `DefWindowProcA` does, so one it leaves waits
+    /// and is sent again. A window painted, or hidden, is sent nothing. 1
+    /// for a window here, 0 for one not; its line comes after the
+    /// procedure's. Callers: the game file.
+    #[must_use]
+    pub fn update_window(&self, window: u32, call: impl FnOnce(u32, &Message) -> u32) -> u32 {
+        let (here, waiting) = {
+            let state = self.desk.state();
+            (
+                state.window(window).is_some(),
+                paint_waiting(&state, window, 0, 0) == Some(window),
+            )
+        };
+        if waiting {
+            let _ = self.send(window, WM_PAINT, 0, 0, call);
+        }
+        let answer = u32::from(here);
+        self.line(self.file.calls.update_window, &[window], &[], &[], answer);
+        answer
+    }
+
     /// The long `index` names: the procedure, the style, the extended
     /// style, the user's word, or a long of the class's extra bytes.
     fn long(row: &mut Window, index: i32) -> Option<&mut u32> {

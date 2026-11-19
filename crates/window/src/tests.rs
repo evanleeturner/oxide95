@@ -38,6 +38,7 @@ static CALLS: Calls = Calls {
     post_quit_message: "USER32!PostQuitMessage",
     get_message_time: "USER32!GetMessageTime",
     get_update_rect: "USER32!GetUpdateRect",
+    update_window: "USER32!UpdateWindow",
 };
 
 static ROW: Row = Row {
@@ -353,6 +354,65 @@ fn the_update_rectangle_is_the_whole_client_area_while_a_paint_waits() {
     );
     let whole = Some(Rect::sized(0, 0, 0x278, 0x1be));
     assert_eq!(answers, [whole, None, whole, None, None]);
+}
+
+/// `UpdateWindow` sends a shown window whose paint waits one `WM_PAINT` by
+/// its class's procedure, here ended by `DefWindowProcA`, then writes its
+/// line; a hidden window, the same window painted, and a window not here are
+/// sent none. Each answers 1 but the last, 0.
+#[test]
+fn update_sends_a_waiting_paint_once_and_a_hidden_window_none() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    let sent = core::cell::RefCell::new(Vec::new());
+    let painter = |procedure: u32, message: &Message| {
+        sent.borrow_mut()
+            .push((procedure, message.window, message.message));
+        front.def_window_proc(message.window, message.message, message.w, message.l)
+    };
+    let mut answers = Vec::new();
+    let lines = debug_lines(|| {
+        let _ = front.show_window(handle, 0);
+        answers.push(front.update_window(handle, painter));
+        let _ = front.show_window(handle, 5);
+        answers.push(front.update_window(handle, painter));
+        answers.push(front.update_window(handle, painter));
+        answers.push(front.update_window(0x0bad_0000, painter));
+    });
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("UpdateWindow") || line.contains("DefWindowProcA"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!UpdateWindow a=10020 v=1 by=window",
+            "imp.call c=USER32!DefWindowProcA a=10020,f,0,0 v=0 by=window",
+            "imp.call c=USER32!UpdateWindow a=10020 v=1 by=window",
+            "imp.call c=USER32!UpdateWindow a=10020 v=1 by=window",
+            "imp.call c=USER32!UpdateWindow a=bad0000 v=0 by=window",
+        ]
+    );
+    assert_eq!(answers, [1, 1, 1, 0]);
+    assert_eq!(sent.into_inner(), [(PROCEDURE, handle, WM_PAINT)]);
+}
+
+/// A paint the procedure leaves waiting is sent again by the next
+/// `UpdateWindow`, as a peek answers it again.
+#[test]
+fn a_paint_the_procedure_leaves_is_sent_again() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    let count = core::cell::Cell::new(0);
+    let leaver = |_: u32, _: &Message| {
+        count.set(count.get() + 1);
+        0
+    };
+    assert_eq!(front.update_window(handle, leaver), 1);
+    assert_eq!(front.update_window(handle, leaver), 1);
+    assert_eq!(count.get(), 2);
 }
 
 /// How many of `turns` peeks answer a paint for `window` (0 any). The count is

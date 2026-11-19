@@ -72,6 +72,7 @@ static WINDOW_ROW: WindowRow = WindowRow {
         post_quit_message: "a",
         get_message_time: "a",
         get_update_rect: "a",
+        update_window: "a",
     },
     metrics: &[],
 };

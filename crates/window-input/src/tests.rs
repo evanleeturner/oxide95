@@ -58,6 +58,7 @@ static WINDOW_CALLS: WindowCalls = WindowCalls {
     post_quit_message: "USER32!PostQuitMessage",
     get_message_time: "USER32!GetMessageTime",
     get_update_rect: "USER32!GetUpdateRect",
+    update_window: "USER32!UpdateWindow",
 };
 
 static WINDOW_ROW: WindowRow = WindowRow {

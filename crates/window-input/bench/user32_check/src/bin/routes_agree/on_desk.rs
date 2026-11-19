@@ -55,6 +55,7 @@ static CALLS: Calls = Calls {
     post_quit_message: "USER32!PostQuitMessage",
     get_message_time: "USER32!GetMessageTime",
     get_update_rect: "USER32!GetUpdateRect",
+    update_window: "USER32!UpdateWindow",
 };
 static INPUT_CALLS: InputCalls = InputCalls {
     get_cursor_pos: "USER32!GetCursorPos",
