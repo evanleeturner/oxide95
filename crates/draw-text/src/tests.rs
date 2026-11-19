@@ -92,7 +92,7 @@ fn hash(buffer: &Buffer, [left, top, right, bottom]: [u32; 4]) -> u64 {
     let mut hashed = 0xcbf2_9ce4_8422_2325_u64;
     for y in top..bottom {
         for x in left..right {
-            hashed = (hashed ^ u64::from(buffer.pixel(x, y))).wrapping_mul(0x100_0000_01b3);
+            hashed = (hashed ^ u64::from(buffer.pixel(x, y))).wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
     hashed
