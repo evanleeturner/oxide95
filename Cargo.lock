@@ -728,6 +728,7 @@ version = "0.1.0"
 dependencies = [
  "kernel_last_error",
  "log",
+ "oxide_logline",
  "oxide_trace",
 ]
 

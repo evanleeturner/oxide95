@@ -18,7 +18,14 @@
 //! caller, the C library's `__lseek_lk`, passes null), a read's overlap, and
 //! every find-data field but the name, which the front clears.
 //!
-//! The crate names nothing of any one target, so it builds for
+//! KERNEL32's 16-bit trio, `_lopen`, `_lread` and `_lclose`
+//! ([`Files::lopen`], [`Files::lread`], [`Files::lclose`]), rides the same
+//! folder and the same handles. Its numbers are Windows' own, so they sit
+//! in the crate, not the row; its line's `c` is the import's own name,
+//! `KERNEL32!_lopen` and the rest, since a row's [`table::Calls`] carries
+//! no field for them.
+//!
+//! Past the trio's names, the crate names nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; the Windows folder is a game's own backend.
 //! The in-memory folder, [`memory`], is the host tests' and a
 //! page's: its given half as given, its written half its own. Names
@@ -31,9 +38,14 @@ extern crate alloc;
 #[cfg(any(test, feature = "memory"))]
 pub mod memory;
 pub mod names;
+mod sixteen;
 pub mod table;
 #[cfg(test)]
+mod test_log;
+#[cfg(test)]
 mod tests;
+
+pub use sixteen::HFILE_ERROR;
 
 use core::ffi::CStr;
 use core::fmt;
