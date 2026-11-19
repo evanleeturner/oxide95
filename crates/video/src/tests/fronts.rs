@@ -5,7 +5,7 @@ use std::ptr;
 use super::clips::{long_clip, painting_clip, track_clip};
 use super::fakes::{Buffer, Mute, direct, holding, holding_with, read_handle};
 use super::test_log::debug_lines;
-use crate::{Choices, GotoBase, Place, VoidBlocks};
+use crate::{Choices, GotoBase, Handle, Place, VoidBlocks};
 
 /// A shell's screen: the clip somewhere inside a wider, taller buffer.
 const SCREEN: Place = Place {
@@ -297,12 +297,14 @@ fn the_table_has_no_fixed_size_and_a_closed_handle_is_refused_by_name() {
 }
 
 #[test]
-fn a_door_that_plays_nothing_leaves_every_clip_silent_at_all_8_fronts() {
+fn a_door_that_plays_nothing_leaves_every_clip_silent_at_all_10_fronts() {
     for clip in [track_clip(), long_clip(2, -1000)] {
         let mut videos = holding_with(Mute::default(), &clip, 0, Choices::default());
+        assert_eq!(videos.smack_sound_use_direct_sound(ptr::null()), 1);
         let handle = videos.smack_open(b"a.smk", 0xfe000, 0);
         let mut buffer = Buffer::sized(16, 8);
         buffer.name_to(&mut videos, handle);
+        videos.smack_to_buffer_rect(handle, 0);
         for bit in 0..32 {
             assert_eq!(videos.smack_sound_in_track(handle, 1 << bit), 0);
         }
@@ -318,13 +320,46 @@ fn a_door_that_plays_nothing_leaves_every_clip_silent_at_all_8_fronts() {
 }
 
 #[test]
-fn all_8_names_read_by_video() {
+fn to_buffer_rect_is_a_named_stop_that_writes_nothing_and_answers_0() {
+    let bytes = painting_clip();
+    let mut videos = holding(&bytes, 0, Choices::default());
+    let mut buffer = Buffer::sized(16, 8);
+    let handle = videos.smack_open(b"a.smk", 0, 0);
+    buffer.name_to(&mut videos, handle);
+    videos.smack_do_frame(handle);
+    let (held, shown) = (read_handle(handle), buffer.pixels.clone());
+    let gone = ptr::dangling::<Handle>();
+    let lines = debug_lines(|| {
+        assert_eq!(videos.smack_to_buffer_rect(handle, 0), 0);
+        assert_eq!(videos.smack_to_buffer_rect(handle, 0x8000_0000), 0);
+        assert_eq!(videos.smack_to_buffer_rect(gone, 0), 0);
+    });
+    assert_eq!(read_handle(handle), held, "the handle as it was");
+    assert_eq!(buffer.pixels, shown, "the buffer as it was");
+    let (at, gone) = (handle.addr(), gone.addr());
+    assert_eq!(
+        lines,
+        [
+            "video.refused c=SMACKW32!SmackToBufferRect w=rect-fields-unplaced".to_owned(),
+            format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},0 v=0 by=video"),
+            "video.refused c=SMACKW32!SmackToBufferRect w=rect-fields-unplaced".to_owned(),
+            format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},80000000 v=0 by=video"),
+            "video.refused c=SMACKW32!SmackToBufferRect w=unknown-handle".to_owned(),
+            format!("imp.call c=SMACKW32!SmackToBufferRect a={gone:x},0 v=0 by=video"),
+        ]
+    );
+}
+
+#[test]
+fn all_10_names_read_by_video() {
     let bytes = painting_clip();
     let mut videos = holding(&bytes, 0, Choices::default());
     let mut buffer = Buffer::sized(16, 8);
     let lines = debug_lines(|| {
+        videos.smack_sound_use_direct_sound(ptr::null());
         let handle = videos.smack_open(b"a.smk", 0, 0);
         buffer.name_to(&mut videos, handle);
+        videos.smack_to_buffer_rect(handle, 0);
         videos.smack_wait(handle);
         videos.smack_do_frame(handle);
         videos.smack_next_frame(handle);
@@ -336,10 +371,12 @@ fn all_8_names_read_by_video() {
         .iter()
         .filter(|one| one.starts_with("imp.call"))
         .collect();
-    assert_eq!(calls.len(), 8, "{calls:?}");
+    assert_eq!(calls.len(), 10, "{calls:?}");
     for name in [
+        "SmackSoundUseDirectSound",
         "SmackOpen",
         "SmackToBuffer",
+        "SmackToBufferRect",
         "SmackWait",
         "SmackDoFrame",
         "SmackNextFrame",

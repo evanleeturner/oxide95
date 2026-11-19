@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The sound on fakes, over built clips: what `smack_sound_in_track` answers and
 //! what the door takes.
+use std::ffi::c_void;
 use std::ptr;
 
 use super::clips::{Chunk, chunk_clip, painting_clip, samples_clip};
@@ -94,6 +95,40 @@ fn an_unknown_handle_answers_0_and_is_turned_away_by_name() {
             .any(|one| one == "video.refused c=SMACKW32!SmackSoundInTrack w=unknown-handle"),
         "{lines:?}"
     );
+}
+
+#[test]
+fn use_direct_sound_answers_1_for_any_object_and_the_clip_still_plays_through_the_door() {
+    let bytes = five_frames();
+    let mut logged = Vec::new();
+    for object in [ptr::null(), ptr::without_provenance::<c_void>(0x51a0)] {
+        let mut videos = holding(&bytes, 0, Choices::default());
+        logged.push(debug_lines(|| {
+            assert_eq!(videos.smack_sound_use_direct_sound(object), 1);
+        }));
+        let handle = videos.smack_open(b"a.smk", TRACK_1, 0);
+        videos.smack_do_frame(handle);
+        assert_eq!(videos.sound().pushed, [(0x100, frame(0))], "{object:p}");
+    }
+    assert_eq!(
+        logged,
+        [
+            ["imp.call c=SMACKW32!SmackSoundUseDirectSound a=0 v=1 by=video"],
+            ["imp.call c=SMACKW32!SmackSoundUseDirectSound a=51a0 v=1 by=video"],
+        ]
+    );
+}
+
+#[test]
+fn use_direct_sound_answers_1_over_a_door_that_plays_nothing_and_takes_no_call() {
+    let bytes = five_frames();
+    let mut videos = holding_with(Mute::default(), &bytes, 0, Choices::default());
+    assert_eq!(videos.smack_sound_use_direct_sound(ptr::null()), 1);
+    let handle = videos.smack_open(b"a.smk", TRACK_1, 0);
+    assert_eq!(videos.smack_sound_in_track(handle, TRACK_1), 0);
+    videos.smack_do_frame(handle);
+    videos.smack_close(handle);
+    assert_eq!(videos.sound().calls, 0);
 }
 
 #[test]

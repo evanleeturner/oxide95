@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 8 fronts and the clip table. Each writes one `imp.call` line naming the
+//! The 10 fronts and the clip table. Each writes one `imp.call` line naming the
 //! library's own import, `by=video`, so a line reads against the same call
 //! answered by the original library.
 //!
@@ -9,6 +9,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::ffi::c_void;
 use core::fmt;
 use core::ptr;
 
@@ -27,6 +28,8 @@ const NEXT_FRAME: &str = "SMACKW32!SmackNextFrame";
 const GOTO: &str = "SMACKW32!SmackGoto";
 const WAIT: &str = "SMACKW32!SmackWait";
 const SOUND_IN_TRACK: &str = "SMACKW32!SmackSoundInTrack";
+const SOUND_USE_DIRECT_SOUND: &str = "SMACKW32!SmackSoundUseDirectSound";
+const TO_BUFFER_RECT: &str = "SMACKW32!SmackToBufferRect";
 
 /// A handle no clip in the table holds.
 const UNKNOWN_HANDLE: &str = "unknown-handle";
@@ -38,6 +41,9 @@ const NULL_BUFFER: &str = "null-buffer";
 const NO_TARGET: &str = "no-target";
 /// A frame the decoder refused; its own `smk.refused` line gives the reason.
 const DECODER: &str = "decoder";
+/// `smack_to_buffer_rect`'s stop: no neutral published source places the
+/// handle's fields for the rectangle it sets, so none is written.
+const RECT_UNPLACED: &str = "rect-fields-unplaced";
 
 /// The library's bit for a clip's first track, in `smack_open`'s flags and
 /// `smack_sound_in_track`'s mask. The 6 bits above it name tracks the decoder
@@ -248,7 +254,7 @@ impl Playing {
     }
 }
 
-/// The 8 fronts over one clock, one source of bytes and one sound door.
+/// The 10 fronts over one clock, one source of bytes and one sound door.
 pub struct Videos<C, B, S> {
     clock: C,
     bytes: B,
@@ -289,6 +295,20 @@ impl<C: Clock, B: ClipBytes, S: SoundDoor> Videos<C, B, S> {
         self.clips
             .iter_mut()
             .find(|one| ptr::eq(&raw const *one.handle, handle))
+    }
+
+    /// `_SmackSoundUseDirectSound`, asked before a clip opens: answers 1, the
+    /// sound ready, whatever object is handed in. A clip's sound goes through the
+    /// door, never `DirectSound`, so the object is kept in the line as a number
+    /// and never called through. A door that plays nothing is told by
+    /// `smack_sound_in_track`'s 0, not here.
+    pub fn smack_sound_use_direct_sound(&mut self, direct_sound: *const c_void) -> u32 {
+        line(
+            SOUND_USE_DIRECT_SOUND,
+            &[direct_sound.addr() as u64],
+            Some(1),
+        );
+        1
     }
 
     /// `_SmackOpen`: reads the file whole and answers its handle; null for a file
@@ -378,6 +398,25 @@ impl<C: Clock, B: ClipBytes, S: SoundDoor> Videos<C, B, S> {
             ],
             None,
         );
+    }
+
+    /// `_SmackToBufferRect`, a named stop: writes nothing and answers 0, no
+    /// rectangle, its `video.refused` line saying why. The rectangle it sets lands
+    /// in the handle at fields no neutral published source places, so none is
+    /// guessed. `surface` is kept in the line and changes nothing.
+    pub fn smack_to_buffer_rect(&mut self, handle: *const Handle, surface: u32) -> u32 {
+        let why = if self.find(handle).is_some() {
+            RECT_UNPLACED
+        } else {
+            UNKNOWN_HANDLE
+        };
+        refuse(TO_BUFFER_RECT, why);
+        line(
+            TO_BUFFER_RECT,
+            &[address(handle), u64::from(surface)],
+            Some(0),
+        );
+        0
     }
 
     /// `_SmackDoFrame`: paints the cursor's frame and pushes its samples, and does

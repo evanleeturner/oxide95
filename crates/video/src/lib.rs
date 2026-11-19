@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The video stand-in: the 8 names a program asks of RAD's Smacker library, each
+//! The video stand-in: the 10 names a program asks of RAD's Smacker library, each
 //! a front in [`front::Videos`] with one `imp.call` line, `by=video`, over
 //! `video_smacker`'s decoder. RAD's library is not rebuilt: a front answers what
 //! a caller reads back, and a clip's frames land in a buffer the caller named.
@@ -15,7 +15,12 @@
 //!   stream, pushes each painted frame's samples at `smack_do_frame` and closes at
 //!   `smack_close`. A frame stepped past is never heard. A door that plays nothing
 //!   takes no call and every `smack_sound_in_track` answers 0, so a caller that
-//!   asks plays its clip silent.
+//!   asks plays its clip silent. `smack_sound_use_direct_sound` answers 1
+//!   whatever object it is handed: the door, never `DirectSound`, carries the
+//!   sound.
+//! - **A named stop:** `smack_to_buffer_rect` writes nothing and answers 0, its
+//!   `video.refused` line saying why: no neutral published source places the
+//!   handle's fields for the rectangle it sets.
 //! - **Two questions stay open, each one flag in [`Choices`]:** what
 //!   `smack_goto(1)` names, and whether a void block reaches the target.
 //! - **Refused by name:** a handle no clip holds, a `smack_goto` past the clip, a

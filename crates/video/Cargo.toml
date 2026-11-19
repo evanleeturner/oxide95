@@ -1,4 +1,4 @@
-# The video stand-in: the 8 names a program asks of RAD's Smacker library, over
+# The video stand-in: the 10 names a program asks of RAD's Smacker library, over
 # `video_smacker`'s decoder, each back a trait, the sound's real one `sound-mix`.
 # It names no game and no target, so it builds for any target, the browser's
 # included.
