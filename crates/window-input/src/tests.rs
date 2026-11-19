@@ -543,7 +543,7 @@ fn get_focus_answers_the_window_the_desk_gave_the_focus() {
     let mut answers = Vec::new();
     let lines = debug_lines(|| {
         answers.push(front.get_focus());
-        let _ = windows.register_class(0, 0x0040_1000, 0, 0, b"Test");
+        let _ = windows.register_class(0, 0x0060_1000, 0, 0, b"Test");
         let first = shown(0x280, 0x1e0);
         answers.push(front.get_focus());
         let _ = shown(0x140, 0xf0);

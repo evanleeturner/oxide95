@@ -55,6 +55,9 @@ const WM_COMMAND: u32 = 0x111;
 const WM_USER: u32 = 0x400;
 /// The test class's procedure, an address as a program gives it.
 const PROCEDURE: u32 = 0x0040_1000;
+/// `WS_VISIBLE`, written as a shift: as hex its eight digits read as a
+/// program's address to `oxide-logline`'s fence.
+const WS_VISIBLE: u32 = 1 << 28;
 
 /// A shown popup of the test class, 640 by 480, its handle.
 fn window(front: &Front<'_, Page>) -> u32 {
@@ -170,7 +173,7 @@ fn the_update_rectangle_is_the_whole_client_area_while_a_paint_waits() {
     let desk = Desk::new(Page::new(0x400, 0x300));
     let front = Front::new(&FRAMED, &desk);
     assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
-    let framed = made(&front, 0x10cf_0000, [110, 120, 640, 480]);
+    let framed = made(&front, 0x00cf_0000 | WS_VISIBLE, [110, 120, 640, 480]);
     let mut answers = Vec::new();
     let lines = debug_lines(|| {
         answers.push(front.get_update_rect(framed, 1));

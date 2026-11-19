@@ -31,7 +31,7 @@ fn direct_play_create_makes_no_object_and_says_so() {
     let mut answers = (0, 0);
     let lines = lines_of(FRONTS[0], || {
         answers = (
-            front.direct_play_create(0x0040_1000, Some(&mut object), 0),
+            front.direct_play_create(0x0060_1000, Some(&mut object), 0),
             front.direct_play_create(0, None, 0),
         );
     });
@@ -40,7 +40,7 @@ fn direct_play_create_makes_no_object_and_says_so() {
     assert_eq!(
         lines,
         [
-            "imp.call c=DPLAYX!DirectPlayCreate a=401000,0 v=887700fa by=net-play",
+            "imp.call c=DPLAYX!DirectPlayCreate a=601000,0 v=887700fa by=net-play",
             "imp.call c=DPLAYX!DirectPlayCreate a=0,0 v=887700fa by=net-play",
         ],
     );
@@ -52,13 +52,13 @@ fn direct_play_create_refuses_an_outer_object() {
     let mut object = BEFORE;
     let mut answer = 0;
     let lines = lines_of(FRONTS[0], || {
-        answer = front.direct_play_create(0x0040_1000, Some(&mut object), 0x0050_0000);
+        answer = front.direct_play_create(0x0060_1000, Some(&mut object), 0x0050_0000);
     });
     assert_eq!(answer, CLASS_E_NOAGGREGATION);
     assert_eq!(object, 0);
     assert_eq!(
         lines,
-        ["imp.call c=DPLAYX!DirectPlayCreate a=401000,500000 v=80040110 by=net-play"],
+        ["imp.call c=DPLAYX!DirectPlayCreate a=601000,500000 v=80040110 by=net-play"],
     );
 }
 
@@ -89,11 +89,11 @@ fn a_lobby_judges_its_outer_object_then_its_reserved_arguments() {
     let front = Front::new(Plain);
     // (guid, outer, data, size), each with the answer the description gives it.
     let asked = [
-        ((0x0040_2000, 0, 0, 0), DPERR_INVALIDPARAMS),
-        ((0, 0, 0x0040_3000, 0), DPERR_INVALIDPARAMS),
+        ((0x0060_2000, 0, 0, 0), DPERR_INVALIDPARAMS),
+        ((0, 0, 0x0060_3000, 0), DPERR_INVALIDPARAMS),
         ((0, 0, 0, 4), DPERR_INVALIDPARAMS),
         ((0, 0x0050_0000, 0, 0), CLASS_E_NOAGGREGATION),
-        ((0x0040_2000, 0x0050_0000, 0, 0), CLASS_E_NOAGGREGATION),
+        ((0x0060_2000, 0x0050_0000, 0, 0), CLASS_E_NOAGGREGATION),
     ];
     let mut answers = Vec::new();
     let mut objects = Vec::new();
@@ -116,11 +116,11 @@ fn a_lobby_judges_its_outer_object_then_its_reserved_arguments() {
     assert_eq!(
         lines,
         [
-            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=402000,0,0,0 v=80070057 by=net-play",
-            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=0,0,403000,0 v=80070057 by=net-play",
+            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=602000,0,0,0 v=80070057 by=net-play",
+            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=0,0,603000,0 v=80070057 by=net-play",
             "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=0,0,0,4 v=80070057 by=net-play",
             "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=0,500000,0,0 v=80040110 by=net-play",
-            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=402000,500000,0,0 v=80040110 by=net-play",
+            "imp.call c=DPLAYX!DirectPlayLobbyCreateA a=602000,500000,0,0 v=80040110 by=net-play",
         ],
     );
 }
