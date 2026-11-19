@@ -17,6 +17,10 @@
 //!
 //! [`ReadAt`] needs no allocator. The disc and its parsers do, so they are
 //! the feature `disc`, which the swap never turns on.
+//!
+//! The drive list, [`Drives`], needs none either: KERNEL32's
+//! `GetLogicalDriveStringsA` and `GetDriveTypeA`, answered from drives
+//! handed in (`drives.rs`), each call one `disc.call` line (`line.rs`).
 #![cfg_attr(not(test), no_std)]
 
 #[cfg(any(test, feature = "disc"))]
@@ -28,10 +32,12 @@ mod check;
 mod cue;
 #[cfg(any(test, feature = "disc"))]
 mod disc;
+mod drives;
 #[cfg(any(test, feature = "disc"))]
 mod folder;
 #[cfg(any(test, feature = "disc"))]
 mod iso;
+mod line;
 #[cfg(any(test, feature = "disc"))]
 mod picked;
 #[cfg(test)]
@@ -43,6 +49,7 @@ mod tracks;
 pub use check::{Expected, Finding, Picked, check};
 #[cfg(any(test, feature = "disc"))]
 pub use disc::{Disc, OpenError, Source};
+pub use drives::{DriveType, Drives};
 use kernel_files::Error;
 #[cfg(any(test, feature = "disc"))]
 pub use tracks::{Audio, Encoded, Pcm, Track};

@@ -14,7 +14,7 @@ use kernel_files::{Create, Error, Folder, Mode};
 
 use crate::cue::{self, Mode as TrackMode};
 use crate::disc::{Disc, RAW};
-use crate::folder::line;
+use crate::line::line;
 use crate::{Format, ReadAt, TrackFiles};
 
 /// One CD audio track.

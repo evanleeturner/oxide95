@@ -12,6 +12,7 @@ use crate::iso::Entry;
 use crate::{Disc, OpenError, Source};
 
 mod check;
+mod drives;
 mod folder;
 mod picked;
 mod records;
