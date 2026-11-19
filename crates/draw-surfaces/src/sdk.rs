@@ -22,6 +22,10 @@ pub const DDERR_SURFACELOST: u32 = 0x8876_01c2;
 pub const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
 
 pub const DDBLT_COLORFILL: u32 = 0x400;
+/// `SetCooperativeLevel`'s two flags a level holds both of to take the
+/// screen.
+pub const DDSCL_FULLSCREEN: u32 = 0x1;
+pub const DDSCL_EXCLUSIVE: u32 = 0x10;
 pub const DDBLT_WAIT: u32 = 0x0100_0000;
 pub const DDBLTFAST_WAIT: u32 = 0x10;
 pub const DDPCAPS_8BIT: u32 = 0x4;

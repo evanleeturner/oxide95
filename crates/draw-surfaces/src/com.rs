@@ -23,8 +23,8 @@ use draw::easel::Back;
 use draw::front::Windows;
 
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDERR_INVALIDPARAMS, DDPCAPS_8BIT, Desc, FX_COLOUR, FX_WORDS,
-    PALETTE_ENTRIES,
+    DD_OK, DDBLT_COLORFILL, DDERR_INVALIDPARAMS, DDPCAPS_8BIT, DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN,
+    Desc, FX_COLOUR, FX_WORDS, PALETTE_ENTRIES,
 };
 use crate::surfaces::Surfaces;
 
@@ -45,6 +45,11 @@ type Absent4<B, W> = unsafe extern "system" fn(This<B, W>, u32, u32, u32) -> u32
 type Absent5<B, W> = unsafe extern "system" fn(This<B, W>, u32, u32, u32, u32) -> u32;
 type Absent6<B, W> = unsafe extern "system" fn(This<B, W>, u32, u32, u32, u32, u32) -> u32;
 
+/// What a program's window does as it takes an exclusive full-screen level,
+/// handed the window and the flags and run before the level answers: the
+/// program's own, as only it runs its window's procedure.
+pub type Level = fn(window: u32, flags: u32);
+
 /// The interfaces handed out, by kind and id; a box's address never moves.
 type Made<B, W> = BTreeMap<(u8, u32), Box<Interface<B, W>>>;
 
@@ -60,6 +65,7 @@ pub struct Interface<B: 'static, W: 'static> {
 pub struct Com<B: 'static, W: 'static> {
     surfaces: Surfaces<'static, B, W>,
     made: RefCell<Made<B, W>>,
+    level: Option<Level>,
 }
 
 impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
@@ -68,6 +74,18 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
         Self {
             surfaces,
             made: RefCell::new(BTreeMap::new()),
+            level: None,
+        }
+    }
+
+    /// A [`Com`] whose `SetCooperativeLevel`, for flags a row holds that hold
+    /// both `DDSCL_FULLSCREEN` and `DDSCL_EXCLUSIVE`, runs `level` with the
+    /// window before it answers.
+    #[must_use]
+    pub fn with_level(surfaces: Surfaces<'static, B, W>, level: Level) -> Self {
+        Self {
+            level: Some(level),
+            ..Self::new(surfaces)
         }
     }
 
@@ -501,6 +519,13 @@ unsafe extern "system" fn object_set_cooperative_level<B: Back + 'static, W: Win
 ) -> u32 {
     // SAFETY: see the fronts' note above.
     let (com, _) = unsafe { parts(this) };
+    let taking = DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE;
+    let level = com
+        .level
+        .filter(|_| flags & taking == taking && com.surfaces.knows_level(flags));
+    if let Some(level) = level {
+        level(window, flags);
+    }
     com.surfaces.set_cooperative_level(window, flags)
 }
 

@@ -415,6 +415,76 @@ fn a_paint_the_procedure_leaves_is_sent_again() {
     assert_eq!(count.get(), 2);
 }
 
+/// `GWL_STYLE` and `GWL_EXSTYLE` as a procedure's `w` holds them.
+const STYLE_INDEX: u32 = 0_u32.wrapping_sub(16);
+const EX_STYLE_INDEX: u32 = 0_u32.wrapping_sub(20);
+
+/// Taking the screen sends the popup, by its class's procedure, the seven
+/// messages one run's procedure was measured being sent inside an exclusive
+/// full-screen level, in order, and writes no line; the window is then the
+/// screen's whole and shown, its style gaining the system menu.
+#[test]
+fn taking_the_screen_sends_the_measured_restyle_in_order() {
+    let desk = Desk::new(Page::new(0x400, 0x300));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    let before = front.get_window_long(handle, -16);
+    let mut sent = Vec::new();
+    let mut answer = 0;
+    let lines = debug_lines(|| {
+        answer = front.take_screen(handle, |procedure, message| {
+            sent.push((procedure, message.message, message.w, message.l));
+            0
+        });
+    });
+    assert_eq!(answer, 1);
+    assert!(lines.is_empty(), "no line of its own: {lines:?}");
+    let expected: Vec<_> = [
+        (0x7c, STYLE_INDEX, 0),
+        (0x7d, STYLE_INDEX, 0),
+        (0x7c, EX_STYLE_INDEX, 0),
+        (0x7d, EX_STYLE_INDEX, 0),
+        (0x46, 0, 0),
+        (0x83, 1, 0),
+        (0x47, 0, 0),
+    ]
+    .into_iter()
+    .map(|(message, w, l)| (PROCEDURE, message, w, l))
+    .collect();
+    assert_eq!(sent, expected);
+    assert_eq!(
+        front.get_window_rect(handle),
+        Some(Rect::sized(0, 0, 0x400, 0x300))
+    );
+    assert_eq!(front.get_window_long(handle, -16), before | 1 << 19);
+}
+
+/// A captioned window with edges loses its caption, its thick frame and both
+/// edges, and keeps the rest; a window not here is sent nothing and answered 0.
+#[test]
+fn taking_the_screen_takes_the_frame_and_a_window_not_here_is_sent_none() {
+    const CAPTIONED: u32 = WS_VISIBLE | 0xcf << 16;
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let _ = window(&front);
+    let handle = made(&front, CAPTIONED, [8, 8, 0x100, 0x100]);
+    let _ = front.set_window_long(handle, -20, 0x301);
+    let before = front.get_window_long(handle, -16);
+    assert_eq!(front.take_screen(handle, taken), 1);
+    let popup = 1 << 31;
+    assert_eq!(
+        front.get_window_long(handle, -16),
+        (before | popup) & !(0xc4 << 16)
+    );
+    assert_eq!(front.get_window_long(handle, -20), 1);
+    let mut sent = 0;
+    let answer = front.take_screen(0x0bad_0000, |_, _| {
+        sent += 1;
+        0
+    });
+    assert_eq!((answer, sent), (0, 0));
+}
+
 /// How many of `turns` peeks answer a paint for `window` (0 any). The count is
 /// bounded, so a paint nothing ends reads as `turns` here and never hangs.
 fn paints(front: &Front<'_, Page>, window: u32, turns: usize) -> usize {

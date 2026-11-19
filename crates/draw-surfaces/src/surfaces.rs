@@ -310,11 +310,18 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         left
     }
 
+    /// Whether the row holds `flags` as a `SetCooperativeLevel` level.
+    #[must_use]
+    pub fn knows_level(&self, flags: u32) -> bool {
+        self.row.levels.contains(&flags)
+    }
+
     /// `SetCooperativeLevel`: 0, or `DDERR_INVALIDPARAMS` for flags no row holds.
-    /// The level changes nothing here: this is every target's only screen.
+    /// The level changes nothing here, this being every target's only screen;
+    /// a [`crate::com::Com`] made `with_level` runs the program's level first.
     #[must_use]
     pub fn set_cooperative_level(&self, window: u32, flags: u32) -> u32 {
-        let known = self.row.levels.contains(&flags);
+        let known = self.knows_level(flags);
         let answer = if known { DD_OK } else { DDERR_INVALIDPARAMS };
         let call = "IDirectDraw::SetCooperativeLevel";
         self.line(call, &[window, flags], &[], answer);

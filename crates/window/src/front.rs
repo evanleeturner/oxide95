@@ -33,6 +33,10 @@ const WM_NCCALCSIZE: u32 = 0x83;
 const WM_NCPAINT: u32 = 0x85;
 const WM_IME_SETCONTEXT: u32 = 0x281;
 const WM_QUERYNEWPALETTE: u32 = 0x30f;
+/// The messages a window is sent around a style it is given, `w` the
+/// style's index.
+const WM_STYLECHANGING: u32 = 0x7c;
+const WM_STYLECHANGED: u32 = 0x7d;
 /// `WM_GETICON`'s `ICON_BIG` and `ICON_SMALL`.
 const ICON_BIG: u32 = 1;
 const ICON_SMALL: u32 = 0;
@@ -80,12 +84,20 @@ const WS_CAPTION: u32 = 0x00c0_0000;
 const WS_BORDER: u32 = 0x0080_0000;
 const WS_DLGFRAME: u32 = 0x0040_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_SYSMENU: u32 = 0x0008_0000;
+/// The extended style bits [`Front::take_screen`] takes: the window's two
+/// edges.
+const WS_EX_WINDOWEDGE: u32 = 0x100;
+const WS_EX_CLIENTEDGE: u32 = 0x200;
 /// The metrics `AdjustWindowRect` grows a rectangle by.
 const SM_CYCAPTION: i32 = 4;
 const SM_CXBORDER: i32 = 5;
 const SM_CXDLGFRAME: i32 = 7;
 const SM_CYMENU: i32 = 15;
 const SM_CXFRAME: i32 = 32;
+
+/// A style's value from its old, as [`Front::take_screen`] keeps it.
+type Styled = fn(u32) -> u32;
 
 /// The window a peek answers `WM_PAINT` for once no message waits, if `first` to
 /// `last` (both 0 any) hold its number: `window` (0 any) if shown and its paint
@@ -764,6 +776,84 @@ impl<'d, S: Screen> Front<'d, S> {
         let answer = u32::from(here);
         self.line(self.file.calls.update_window, &[window], &[], &[], answer);
         answer
+    }
+
+    /// Gives `window` the whole screen, as an exclusive full-screen
+    /// `DirectDraw` level does to the window it is handed. Not a front: no
+    /// line of its own, the level's call writing its own. Each message is
+    /// sent by `call`, in the order one run's procedure was measured being
+    /// sent them inside that level's call under Wine: for the style, then
+    /// the extended style, `WM_STYLECHANGING` and `WM_STYLECHANGED` (`w` the
+    /// index, `l` 0) around the value kept; `WM_WINDOWPOSCHANGING`, the
+    /// window placed at the screen's whole and shown; `WM_NCCALCSIZE` (1)
+    /// and `WM_WINDOWPOSCHANGED`. The values kept are a reading, the run
+    /// keeping no structure: a popup with a system menu, its caption and
+    /// thick frame taken, and its two edges taken from the extended style.
+    /// No `WM_SIZE` follows, as measured for a window already the screen's
+    /// size, and no z-order is kept, the desk keeping none. 1; 0 for a
+    /// window not here or gone on the way, the rest unsent. Callers:
+    /// `draw-surfaces`' level.
+    #[must_use]
+    pub fn take_screen(&self, window: u32, mut call: impl FnMut(u32, &Message) -> u32) -> u32 {
+        let styles: [(i32, Styled); 2] = [
+            (GWL_STYLE, |style| {
+                (style | WS_POPUP | WS_SYSMENU) & !(WS_CAPTION | WS_THICKFRAME)
+            }),
+            (GWL_EXSTYLE, |style| {
+                style & !(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE)
+            }),
+        ];
+        for (index, styled) in styles {
+            let w = bits(index);
+            if self
+                .send(window, WM_STYLECHANGING, w, 0, &mut call)
+                .is_none()
+            {
+                return 0;
+            }
+            let kept = self
+                .desk
+                .state()
+                .window_mut(window)
+                .and_then(|row| Self::long(row, index))
+                .map(|long| {
+                    *long = styled(*long);
+                    *long
+                });
+            if kept.is_none()
+                || self
+                    .send(window, WM_STYLECHANGED, w, 0, &mut call)
+                    .is_none()
+            {
+                return 0;
+            }
+        }
+        if self
+            .send(window, WM_WINDOWPOSCHANGING, 0, 0, &mut call)
+            .is_none()
+        {
+            return 0;
+        }
+        let (width, height) = self.desk.screen().size();
+        let rect = Rect::sized(0, 0, width, height);
+        let before = {
+            let mut state = self.desk.state();
+            let before = state.window_mut(window).map(|row| {
+                row.rect = rect;
+                row.style |= WS_VISIBLE;
+                core::mem::replace(&mut row.shown, true)
+            });
+            if before == Some(false) {
+                state.painted.remove(&window);
+            }
+            before
+        };
+        if before.is_none() {
+            return 0;
+        }
+        self.desk.screen().place(window, rect, true);
+        let placing = [(WM_NCCALCSIZE, 1, 0), (WM_WINDOWPOSCHANGED, 0, 0)];
+        u32::from(self.sends(window, &placing, &mut call))
     }
 
     /// The long `index` names: the procedure, the style, the extended

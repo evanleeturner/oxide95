@@ -625,6 +625,43 @@ unsafe fn slot(this: This, offset: usize) -> usize {
     }
 }
 
+thread_local! {
+    /// The windows and flags [`levelled`] was handed, in order.
+    static LEVELLED: core::cell::RefCell<Vec<(u32, u32)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// A program's level: keeps what it is handed.
+fn levelled(window: u32, flags: u32) {
+    LEVELLED.with(|kept| kept.borrow_mut().push((window, flags)));
+}
+
+/// A level a row holds that holds both full-screen and exclusive runs the
+/// program's level once, with its window, before answering 0; a level a row
+/// holds that is not both, and one no row holds, never run it.
+#[test]
+#[expect(unsafe_code, reason = "calling a table as a program does")]
+fn a_full_screen_level_runs_the_programs_level_first() {
+    type SetLevel = unsafe extern "system" fn(This, u32, u32) -> u32;
+    let parts = parts();
+    let com: &'static ComRig = Box::leak(Box::new(Com::with_level(parts.surfaces, levelled)));
+    let mut object: This = core::ptr::null_mut();
+    // SAFETY: `object` is this test's own word, and the slot has the type
+    // `ddraw.h` declares, which
+    // `every_slot_stands_at_its_sdk_offset_with_its_arguments` holds.
+    let answers = unsafe {
+        assert_eq!(com.direct_draw_create(0, &raw mut object, 0), DD_OK);
+        let level: SetLevel = core::mem::transmute(slot(object, 0x50));
+        [
+            level(object, 7, 0x51),
+            level(object, 7, 8),
+            level(object, 7, 0x11),
+        ]
+    };
+    assert_eq!(answers, [DD_OK, DD_OK, DDERR_INVALIDPARAMS]);
+    assert_eq!(LEVELLED.with(|kept| kept.borrow().clone()), [(7, 0x51)]);
+}
+
 /// A slot called through the raw table, the object first, as a port calls it: the
 /// init and a frame of the trace, through the tables alone.
 #[test]
