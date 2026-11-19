@@ -179,7 +179,7 @@ fn the_open_and_frame_lines_count_the_clip_and_its_blocks() {
     let lines = debug_lines(|| {
         all_pictures(&bytes);
     });
-    assert_eq!(lines[0], "smk.open w=32 h=16 f=3 t=10000 c=0");
+    assert_eq!(lines[0], "smk.open w=32 h=16 f=3 t=10000 c=0 b=0 il=0");
     assert!(lines[1].starts_with("smk.frame i=0 "), "{lines:?}");
     assert!(lines[1].contains(" p=1 m=3 u=1 s=27 v=1"), "{lines:?}");
     assert!(lines[2].contains(" p=0 m=0 u=1 s=28 v=3"), "{lines:?}");

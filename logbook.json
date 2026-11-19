@@ -403,8 +403,8 @@
     {
       "id": "smk.open",
       "level": "D",
-      "fields": { "w": "the clip's pixels across", "h": "its pixels down", "f": "its frames", "t": "a frame's length in microseconds", "c": "its sound channels, 0 for no track" },
-      "template": "a clip opened, {w} by {h}, {f} frames of {t} microseconds, {c} channels"
+      "fields": { "w": "the clip's pixels across", "h": "its pixels down", "f": "its frames", "t": "a frame's length in microseconds", "c": "its sound channels, 0 for no track", "b": "its sound's stored bits a sample, 8 or 16, 0 for no track; the samples come out 16-bit either way", "il": "1 if its header says interlaced, meant to be shown at twice its height; 0 if not" },
+      "template": "a clip opened, {w} by {h}, {f} frames of {t} microseconds, {c} channels of {b} bits, interlaced {il}"
     },
     {
       "id": "smk.frame",

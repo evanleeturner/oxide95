@@ -323,7 +323,8 @@ impl Clip {
         let painted = vec![false; pixels.len() / 16];
         log::debug!(
             w = header.width, h = header.height, f = header.frames, t = header.frame_us,
-            c = header.track.map_or(0, |track| track.channels); "smk.open"
+            c = header.track.map_or(0, |track| track.channels),
+            b = header.track.map_or(0, |track| track.bits), il = u8::from(header.interlaced); "smk.open"
         );
         Ok(Self {
             header,

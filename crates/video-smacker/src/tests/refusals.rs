@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::fixtures::{
-    SIXTEEN_PACKED, absent_trees_clip, blocks_clip, long_chain_clip, palette_clip,
-    short_palette_clip, sound_clip,
+    SIXTEEN_PACKED, absent_trees_clip, blocks_clip, eight_bit_sound_clip, long_chain_clip,
+    palette_clip, short_palette_clip, sound_clip,
 };
 use super::test_log::debug_lines;
 use super::writer::{HEADER_BYTES, LARGEST_WORD, TRACK_WORD, set_word};
@@ -109,6 +109,35 @@ fn an_interlaced_clip_parses_and_paints_as_stored() {
         );
         assert_eq!(pictures(&flagged), pictures(&clip));
     }
+}
+
+/// The open line says the track's stored width, 0 with no track, and the
+/// interlace flag: a 16-bit mono track, an 8-bit stereo one, and a silent
+/// clip flagged interlaced.
+#[test]
+fn the_open_line_says_the_sound_width_and_the_interlace_flag() {
+    let clips = [
+        sound_clip(1),
+        eight_bit_sound_clip(2),
+        with_word(&blocks_clip(), FLAGS_WORD, 2),
+    ];
+    let opened: Vec<String> = clips
+        .iter()
+        .map(|clip| {
+            debug_lines(|| {
+                Clip::parse(clip).expect("a fixture parses");
+            })
+            .swap_remove(0)
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            "smk.open w=8 h=8 f=5 t=10000 c=1 b=16 il=0",
+            "smk.open w=8 h=8 f=5 t=10000 c=2 b=8 il=0",
+            "smk.open w=32 h=16 f=3 t=10000 c=0 b=0 il=1",
+        ]
+    );
 }
 
 /// All four trees absent stops at `parse`: no clip on hand holds it and the
