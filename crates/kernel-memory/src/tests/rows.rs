@@ -14,6 +14,9 @@
 //! `ME1`: malloc, calloc, realloc and free keep the C library's documented rules.
 //! `ME2`: a failed allocation asks the new handler, and tries again on its yes.
 //! `ME3`: the debug heap's block header, its two guards and its list of blocks.
+//! `ME4` to `ME9`: KERNEL32's memory objects, in `objects.rs`: a fixed handle,
+//! a movable one and its lock count, `ZEROINIT`, the discarded, free, and the
+//! refusals with their last errors.
 #![allow(
     unsafe_code,
     reason = "the seam's own contract is unsafe, and a row has to call it"
@@ -21,10 +24,13 @@
 
 use super::kernel_memory::debug::{DebugHeap, Words};
 use super::kernel_memory::table::{Helper, List, Row};
-use super::kernel_memory::{Heap, Memory};
+use super::kernel_memory::{Heap, Memory, MemoryObjects};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
+
+#[path = "objects.rs"]
+pub mod objects;
 
 const LARGEST: u32 = 0xffff_ffe0;
 const GUARD: u32 = 0xfdfd_fdfd;
@@ -118,6 +124,7 @@ struct Spy {
     deepest: Cell<i32>,
     locks: Cell<u32>,
     unlocked_touches: Cell<u32>,
+    fails: RefCell<Vec<u32>>,
 }
 
 impl Spy {
@@ -159,6 +166,15 @@ impl Spy {
 
     fn sizes_handled(&self) -> Vec<u32> {
         self.handled.borrow().iter().map(|seen| seen.0).collect()
+    }
+
+    /// The last errors kept, in order.
+    fn fails(&self) -> Vec<u32> {
+        self.fails.borrow().clone()
+    }
+
+    fn releases(&self) -> Vec<(u32, i32)> {
+        self.releases.borrow().clone()
     }
 
     fn word(&self, address: u32) -> u32 {
@@ -221,6 +237,10 @@ impl Memory for Spy {
             self.mode.set(mode);
         }
         self.yeses.borrow_mut().pop_front().unwrap_or(false)
+    }
+
+    fn fail(&self, code: u32) {
+        self.fails.borrow_mut().push(code);
     }
 
     fn quiet(&self, line: impl FnOnce()) {
@@ -1249,6 +1269,7 @@ pub fn all() -> Vec<Line> {
     me3_header(&mut out);
     me3_lock(&mut out);
     me3_list(&mut out);
+    objects::all(&mut out);
     #[cfg(target_pointer_width = "32")]
     real::real_bytes(&mut out);
     out

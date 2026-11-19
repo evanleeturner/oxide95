@@ -46,11 +46,25 @@
 //! The crate names nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown` today; the Windows heap is a game's own
 //! backend.
+//!
+//! # KERNEL32's memory objects
+//!
+//! [`MemoryObjects`] serves `LocalAlloc`, `LocalFree`, `GlobalAlloc`,
+//! `GlobalFree`, `GlobalLock`, `GlobalUnlock` and `GlobalHandle` over the
+//! same seam, beside [`Heap`] and apart from it: these are imports, not a
+//! file's copies, so no row names them. Its rules are in [`objects`].
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod debug;
+pub mod objects;
 pub mod table;
 
+pub use objects::MemoryObjects;
+
+#[cfg(test)]
+mod test_log;
 #[cfg(test)]
 mod tests;
 
@@ -94,6 +108,13 @@ pub trait Memory {
     /// The new handler, called after a failed block of `bytes`: true to
     /// try again, false to fail.
     fn new_handler(&self, bytes: u32) -> bool;
+    /// Keeps `code` as the calling thread's last error, as a memory
+    /// object's call leaves it. The bare default keeps nothing, so a back
+    /// written before [`MemoryObjects`] still builds; a back that serves
+    /// them keeps the code where `GetLastError` reads it.
+    fn fail(&self, code: u32) {
+        let _ = code;
+    }
     /// Writes one line around whatever the target must keep across it.
     fn quiet(&self, line: impl FnOnce()) {
         line();

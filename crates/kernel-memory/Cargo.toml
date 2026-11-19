@@ -1,7 +1,9 @@
 # The C library's memory helpers: malloc, operator new, free,
 # operator delete, calloc and realloc, written once over a seam, `Memory`,
 # that says where a file's blocks come from. Each call writes one DEBUG line,
-# `imp.call`. No target's own names: it builds for any target, the browser's
+# `imp.call`. Beside them, KERNEL32's memory objects: LocalAlloc, LocalFree,
+# GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock and GlobalHandle, over the
+# same seam. No target's own names: it builds for any target, the browser's
 # included; the Windows heap is a game's own backend.
 [package]
 name = "kernel_memory"
@@ -27,3 +29,6 @@ undocumented_unsafe_blocks = "deny"
 [dependencies]
 oxide_trace = { path = "../oxide-trace" }
 log = { version = "0.4", features = ["kv"] }
+
+[dev-dependencies]
+oxide_logline = { path = "../oxide-logline" }

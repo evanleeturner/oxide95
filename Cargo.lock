@@ -740,6 +740,7 @@ name = "kernel_memory"
 version = "0.1.0"
 dependencies = [
  "log",
+ "oxide_logline",
  "oxide_trace",
 ]
 
