@@ -83,7 +83,6 @@ fn cuts() -> Vec<(&'static str, Vec<u8>)> {
         ("first-byte", first_byte),
         ("smk4", smk4),
         ("flag-1", with_word(&sound, FLAGS_WORD, 1)),
-        ("flag-2", with_word(&sound, FLAGS_WORD, 2)),
         ("flag-4", with_word(&sound, FLAGS_WORD, 4)),
         ("flag-8", with_word(&sound, FLAGS_WORD, 8)),
         ("rate-0", with_word(&sound, RATE_WORD, 0)),

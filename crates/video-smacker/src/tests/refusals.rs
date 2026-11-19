@@ -9,7 +9,7 @@ use super::fixtures::{
 };
 use super::test_log::debug_lines;
 use super::writer::{HEADER_BYTES, LARGEST_WORD, TRACK_WORD, set_word};
-use crate::{Clip, Part, Picture, Refused};
+use crate::{Clip, Header, Part, Picture, Refused};
 
 const WIDTH_WORD: usize = 1;
 const HEIGHT_WORD: usize = 2;
@@ -62,8 +62,8 @@ fn each_form_with_no_code_is_refused_by_name() {
         (smk4, Refused::Smk4),
         (other, Refused::NotSmacker),
         (with_word(&clip, FLAGS_WORD, 1), Refused::RingFrame),
-        (with_word(&clip, FLAGS_WORD, 2), Refused::Interlaced),
         (with_word(&clip, FLAGS_WORD, 4), Refused::Doubled),
+        (with_word(&clip, FLAGS_WORD, 2 | 4), Refused::Doubled),
         (with_word(&clip, FLAGS_WORD, 8), Refused::UnknownFlags),
         (with_word(&clip, RATE_WORD, 0), Refused::Rate),
         (with_word(&clip, RATE_WORD, 1000), Refused::Rate),
@@ -74,6 +74,40 @@ fn each_form_with_no_code_is_refused_by_name() {
     ];
     for (bytes, refused) in cases {
         assert_eq!(parse_refusal(&bytes), Some(refused), "{}", refused.name());
+    }
+}
+
+/// Every frame's picture in order, or the first refusal.
+fn pictures(bytes: &[u8]) -> Result<Vec<Picture>, Refused> {
+    let mut clip = Clip::parse(bytes)?;
+    (0..clip.header().frames)
+        .map(|_| {
+            let mut picture = Picture::new();
+            clip.decode_next_frame(&mut picture).map(|_| picture)
+        })
+        .collect()
+}
+
+/// Flag bit 1 is no refusal: the clip parses, says it is interlaced and
+/// nothing else new, and paints as the same clip unflagged, at its stored
+/// height, its refusals included.
+#[test]
+fn an_interlaced_clip_parses_and_paints_as_stored() {
+    for clip in every_clip() {
+        let flagged = with_word(&clip, FLAGS_WORD, 2);
+        let header = *Clip::parse(&flagged)
+            .expect("an interlaced clip parses")
+            .header();
+        let unflagged = *Clip::parse(&clip).expect("a fixture parses").header();
+        assert!(header.interlaced && !unflagged.interlaced);
+        assert_eq!(
+            Header {
+                interlaced: false,
+                ..header
+            },
+            unflagged
+        );
+        assert_eq!(pictures(&flagged), pictures(&clip));
     }
 }
 

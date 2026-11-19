@@ -32,8 +32,6 @@ pub enum Refused {
     Smk4,
     /// Flag bit 0: an extra ring frame.
     RingFrame,
-    /// Flag bit 1: every other line stored.
-    Interlaced,
     /// Flag bit 2: lines to be doubled on show.
     Doubled,
     /// A flag bit no description names.
@@ -77,7 +75,6 @@ impl Refused {
             Self::NotSmacker => "not-smacker",
             Self::Smk4 => "smk4",
             Self::RingFrame => "ring-frame",
-            Self::Interlaced => "interlaced",
             Self::Doubled => "doubled",
             Self::UnknownFlags => "unknown-flags",
             Self::Rate => "rate",

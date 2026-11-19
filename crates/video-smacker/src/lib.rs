@@ -52,6 +52,11 @@ pub struct Header {
     pub frame_us: u32,
     /// Track 0, if the clip has sound.
     pub track: Option<Track>,
+    /// Flag bit 1: the clip is meant to be shown at twice its height. Its
+    /// pictures still come out as stored, `height` lines, as the decoder
+    /// compared against gives them; a front that shows the clip doubles
+    /// its lines itself.
+    pub interlaced: bool,
 }
 
 /// A packed sound track. Its samples come out 16-bit whatever the stored
@@ -144,6 +149,10 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(four)
 }
 
+/// The flags word's bit 1, the one flag with code: it changes how the clip
+/// is shown, not how it decodes.
+const INTERLACED: u32 = 2;
+
 /// Refuses each form that has no code: a clip showing one stops here.
 fn check_form(head: &[u8]) -> Result<(), Refused> {
     match &head[..4] {
@@ -155,13 +164,10 @@ fn check_form(head: &[u8]) -> Result<(), Refused> {
     if flags & 1 != 0 {
         return Err(Refused::RingFrame);
     }
-    if flags & 2 != 0 {
-        return Err(Refused::Interlaced);
-    }
     if flags & 4 != 0 {
         return Err(Refused::Doubled);
     }
-    if flags != 0 {
+    if flags & !INTERLACED != 0 {
         return Err(Refused::UnknownFlags);
     }
     Ok(())
@@ -223,6 +229,7 @@ fn read_header(head: &[u8]) -> Result<Header, Refused> {
         frames,
         frame_us,
         track: read_track(head)?,
+        interlaced: word(head, 5) & INTERLACED != 0,
     })
 }
 

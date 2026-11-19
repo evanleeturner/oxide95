@@ -4,7 +4,6 @@
 first-byte not-smacker
 smk4 smk4
 flag-1 ring-frame
-flag-2 interlaced
 flag-4 doubled
 flag-8 unknown-flags
 rate-0 rate
