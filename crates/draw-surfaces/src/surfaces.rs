@@ -339,8 +339,25 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// as it was, for a mode no row lists or a depth but 8 or 16.
     #[must_use]
     pub fn set_display_mode(&self, width: u32, height: u32, bits: u32) -> u32 {
+        self.set_display_mode_then(width, height, bits, || {})
+    }
+
+    /// `SetDisplayMode` as [`Surfaces::set_display_mode`] answers it, `then`
+    /// run once the new screen is made and before the line, never for a
+    /// mode refused: a probe's refused mode sent its window nothing.
+    #[must_use]
+    pub fn set_display_mode_then(
+        &self,
+        width: u32,
+        height: u32,
+        bits: u32,
+        then: impl FnOnce(),
+    ) -> u32 {
         let known = self.row.modes.contains(&(width, height, bits));
         let made = known && self.easel.resize_screen_bits(width, height, bits);
+        if made {
+            then();
+        }
         let answer = if made { DD_OK } else { self.row.refused };
         let call = "IDirectDraw::SetDisplayMode";
         self.line(call, &[width, height, bits], &[], answer);

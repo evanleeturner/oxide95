@@ -16,7 +16,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::mem::{offset_of, size_of};
 
 use draw::easel::Back;
@@ -50,6 +50,12 @@ type Absent6<B, W> = unsafe extern "system" fn(This<B, W>, u32, u32, u32, u32, u
 /// program's own, as only it runs its window's procedure.
 pub type Level = fn(window: u32, flags: u32);
 
+/// What a program's window does as the display mode changes under its
+/// exclusive full-screen level, handed that level's window and the mode and
+/// run after the screen is made, before the mode answers: the program's own,
+/// as only it runs its window's procedure.
+pub type Mode = fn(window: u32, width: u32, height: u32, bits: u32);
+
 /// The interfaces handed out, by kind and id; a box's address never moves.
 type Made<B, W> = BTreeMap<(u8, u32), Box<Interface<B, W>>>;
 
@@ -66,6 +72,10 @@ pub struct Com<B: 'static, W: 'static> {
     surfaces: Surfaces<'static, B, W>,
     made: RefCell<Made<B, W>>,
     level: Option<Level>,
+    mode: Option<Mode>,
+    /// The window the last `SetCooperativeLevel` answered `DD_OK` with both
+    /// `DDSCL_FULLSCREEN` and `DDSCL_EXCLUSIVE`; 0 after any other level.
+    taken: Cell<u32>,
 }
 
 impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
@@ -75,6 +85,8 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
             surfaces,
             made: RefCell::new(BTreeMap::new()),
             level: None,
+            mode: None,
+            taken: Cell::new(0),
         }
     }
 
@@ -86,6 +98,17 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
         Self {
             level: Some(level),
             ..Self::new(surfaces)
+        }
+    }
+
+    /// This [`Com`], its `SetDisplayMode`, answered `DD_OK` while an
+    /// exclusive full-screen level holds a window, running `mode` with that
+    /// window and the mode after the screen is made, before its line.
+    #[must_use]
+    pub fn with_mode(self, mode: Mode) -> Self {
+        Self {
+            mode: Some(mode),
+            ..self
         }
     }
 
@@ -526,7 +549,10 @@ unsafe extern "system" fn object_set_cooperative_level<B: Back + 'static, W: Win
     if let Some(level) = level {
         level(window, flags);
     }
-    com.surfaces.set_cooperative_level(window, flags)
+    let answer = com.surfaces.set_cooperative_level(window, flags);
+    let took = flags & taking == taking && answer == DD_OK;
+    com.taken.set(if took { window } else { 0 });
+    answer
 }
 
 unsafe extern "system" fn object_set_display_mode<B: Back + 'static, W: Windows + 'static>(
@@ -537,7 +563,13 @@ unsafe extern "system" fn object_set_display_mode<B: Back + 'static, W: Windows 
 ) -> u32 {
     // SAFETY: see the fronts' note above.
     let (com, _) = unsafe { parts(this) };
-    com.surfaces.set_display_mode(width, height, bits)
+    let taken = com.taken.get();
+    let mode = com.mode.filter(|_| taken != 0);
+    com.surfaces.set_display_mode_then(width, height, bits, || {
+        if let Some(mode) = mode {
+            mode(taken, width, height, bits);
+        }
+    })
 }
 
 unsafe extern "system" fn surface_release<B: Back + 'static, W: Windows + 'static>(

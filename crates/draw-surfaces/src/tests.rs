@@ -629,6 +629,9 @@ thread_local! {
     /// The windows and flags [`levelled`] was handed, in order.
     static LEVELLED: core::cell::RefCell<Vec<(u32, u32)>> =
         const { core::cell::RefCell::new(Vec::new()) };
+    /// The windows and modes [`moded`] was handed, in order.
+    static MODED: core::cell::RefCell<Vec<(u32, u32, u32, u32)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// A program's level: keeps what it is handed.
@@ -660,6 +663,46 @@ fn a_full_screen_level_runs_the_programs_level_first() {
     };
     assert_eq!(answers, [DD_OK, DD_OK, DDERR_INVALIDPARAMS]);
     assert_eq!(LEVELLED.with(|kept| kept.borrow().clone()), [(7, 0x51)]);
+}
+
+/// A program's mode: keeps what it is handed.
+fn moded(window: u32, width: u32, height: u32, bits: u32) {
+    MODED.with(|kept| kept.borrow_mut().push((window, width, height, bits)));
+}
+
+/// A mode set while a full-screen exclusive level holds a window runs the
+/// program's mode once, with that window and the mode; a mode before any
+/// level, one refused, and one after a level that does not take never run
+/// it.
+#[test]
+#[expect(unsafe_code, reason = "calling a table as a program does")]
+fn a_mode_under_a_taking_level_runs_the_programs_mode() {
+    type SetLevel = unsafe extern "system" fn(This, u32, u32) -> u32;
+    type SetMode = unsafe extern "system" fn(This, u32, u32, u32) -> u32;
+    let parts = parts();
+    let com: &'static ComRig = Box::leak(Box::new(Com::new(parts.surfaces).with_mode(moded)));
+    let mut object: This = core::ptr::null_mut();
+    // SAFETY: `object` is this test's own word, and the slots have the types
+    // `ddraw.h` declares, which
+    // `every_slot_stands_at_its_sdk_offset_with_its_arguments` holds.
+    let answers = unsafe {
+        assert_eq!(com.direct_draw_create(0, &raw mut object, 0), DD_OK);
+        let level: SetLevel = core::mem::transmute(slot(object, 0x50));
+        let mode: SetMode = core::mem::transmute(slot(object, 0x54));
+        [
+            mode(object, 320, 200, 8),
+            level(object, 7, 0x51),
+            mode(object, 321, 200, 8),
+            mode(object, 64, 32, 16),
+            level(object, 7, 8),
+            mode(object, 320, 200, 8),
+        ]
+    };
+    assert_eq!(
+        answers,
+        [DD_OK, DD_OK, DDERR_INVALIDMODE, DD_OK, DD_OK, DD_OK]
+    );
+    assert_eq!(MODED.with(|kept| kept.borrow().clone()), [(7, 64, 32, 16)]);
 }
 
 /// A slot called through the raw table, the object first, as a port calls it: the

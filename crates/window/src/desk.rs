@@ -77,6 +77,10 @@ pub struct State {
     /// window not here has `WM_PAINT` waiting, as a real window keeps it until
     /// it is marked.
     pub painted: BTreeSet<u32>,
+    /// The windows a placing has given a new client size, from just before
+    /// their `WM_WINDOWPOSCHANGED` is sent until it returns: the
+    /// `DefWindowProcA` that answers it sends them `WM_SIZE`.
+    pub resized: BTreeSet<u32>,
 }
 
 impl State {

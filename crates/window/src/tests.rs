@@ -419,10 +419,11 @@ fn a_paint_the_procedure_leaves_is_sent_again() {
 const STYLE_INDEX: u32 = 0_u32.wrapping_sub(16);
 const EX_STYLE_INDEX: u32 = 0_u32.wrapping_sub(20);
 
-/// Taking the screen sends the popup, by its class's procedure, the seven
+/// Taking the screen sends the popup, by its class's procedure, the eight
 /// messages one run's procedure was measured being sent inside an exclusive
-/// full-screen level, in order, and writes no line; the window is then the
-/// screen's whole and shown, its style gaining the system menu.
+/// full-screen level, in order, the lone z-order `WM_WINDOWPOSCHANGING`
+/// last, and writes no line; the window is then the screen's whole and
+/// shown, its style gaining the system menu.
 #[test]
 fn taking_the_screen_sends_the_measured_restyle_in_order() {
     let desk = Desk::new(Page::new(0x400, 0x300));
@@ -447,6 +448,7 @@ fn taking_the_screen_sends_the_measured_restyle_in_order() {
         (0x46, 0, 0),
         (0x83, 1, 0),
         (0x47, 0, 0),
+        (0x46, 0, 0),
     ]
     .into_iter()
     .map(|(message, w, l)| (PROCEDURE, message, w, l))
@@ -457,6 +459,87 @@ fn taking_the_screen_sends_the_measured_restyle_in_order() {
         Some(Rect::sized(0, 0, 0x400, 0x300))
     );
     assert_eq!(front.get_window_long(handle, -16), before | 1 << 19);
+}
+
+/// Each message `follow_mode(handle, width, height, bits)` sends, `(message,
+/// w, l)` in order, the procedure handing each to `def_window_proc_by`, so
+/// a `WM_SIZE` it sends lands inside its `WM_WINDOWPOSCHANGED`; and the
+/// answer.
+fn followed(
+    front: &Front<'_, Page>,
+    handle: u32,
+    mode: (i32, i32, u32),
+) -> (Vec<(u32, u32, u32)>, u32) {
+    let sent = core::cell::RefCell::new(Vec::new());
+    let answer = front.follow_mode(handle, mode.0, mode.1, mode.2, |_, message| {
+        sent.borrow_mut()
+            .push((message.message, message.w, message.l));
+        front.def_window_proc_by(
+            message.window,
+            message.message,
+            message.w,
+            message.l,
+            |_, inner| {
+                sent.borrow_mut().push((inner.message, inner.w, inner.l));
+                0
+            },
+        )
+    });
+    (sent.into_inner(), answer)
+}
+
+/// A mode smaller than the screen sends the taken window the order one
+/// probe's procedure was measured being sent inside `SetDisplayMode` under
+/// Wine: the placing, `WM_SIZE` with the mode's size inside the
+/// `WM_WINDOWPOSCHANGED`'s `DefWindowProcA`, then `WM_DISPLAYCHANGE`, the
+/// bits and the size; the window is then the mode's size at 0,0.
+#[test]
+fn following_a_mode_sends_the_measured_order_with_the_size_inside() {
+    let desk = Desk::new(Page::new(0x400, 0x300));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    assert_eq!(front.take_screen(handle, taken), 1);
+    let (sent, answer) = followed(&front, handle, (0x280, 0x1e0, 16));
+    assert_eq!(answer, 1);
+    assert_eq!(
+        sent,
+        [
+            (0x46, 0, 0),
+            (0x83, 1, 0),
+            (0x47, 0, 0),
+            (0x05, 0, 0x01e0_0280),
+            (0x7e, 0x10, 0x01e0_0280),
+        ]
+    );
+    assert_eq!(
+        front.get_window_rect(handle),
+        Some(Rect::sized(0, 0, 0x280, 0x1e0))
+    );
+}
+
+/// A mode at the window's own size sends no `WM_SIZE`; a window not here is
+/// sent nothing and answered 0.
+#[test]
+fn a_mode_at_the_window_size_sends_no_size_and_none_to_a_window_not_here() {
+    let desk = Desk::new(Page::new(0x400, 0x300));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    assert_eq!(front.take_screen(handle, taken), 1);
+    let (sent, answer) = followed(&front, handle, (0x400, 0x300, 8));
+    assert_eq!(answer, 1);
+    assert_eq!(
+        sent,
+        [
+            (0x46, 0, 0),
+            (0x83, 1, 0),
+            (0x47, 0, 0),
+            (0x7e, 8, 0x0300_0400),
+        ]
+    );
+    assert_eq!(
+        followed(&front, 0x0bad_0000, (0x280, 0x1e0, 16)),
+        (vec![], 0)
+    );
 }
 
 /// A captioned window with edges loses its caption, its thick frame and both

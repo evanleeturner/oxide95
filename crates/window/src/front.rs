@@ -27,6 +27,9 @@ const WM_SHOWWINDOW: u32 = 0x18;
 const WM_ACTIVATEAPP: u32 = 0x1c;
 const WM_WINDOWPOSCHANGING: u32 = 0x46;
 const WM_WINDOWPOSCHANGED: u32 = 0x47;
+/// The message a window is sent after a display mode changes, `w` the
+/// mode's bits, `l` its size.
+const WM_DISPLAYCHANGE: u32 = 0x7e;
 const WM_GETICON: u32 = 0x7f;
 const WM_NCCREATE: u32 = 0x81;
 const WM_NCCALCSIZE: u32 = 0x83;
@@ -784,14 +787,15 @@ impl<'d, S: Screen> Front<'d, S> {
     /// sent by `call`, in the order one run's procedure was measured being
     /// sent them inside that level's call under Wine: for the style, then
     /// the extended style, `WM_STYLECHANGING` and `WM_STYLECHANGED` (`w` the
-    /// index, `l` 0) around the value kept; `WM_WINDOWPOSCHANGING`, the
-    /// window placed at the screen's whole and shown; `WM_NCCALCSIZE` (1)
-    /// and `WM_WINDOWPOSCHANGED`. The values kept are a reading, the run
-    /// keeping no structure: a popup with a system menu, its caption and
-    /// thick frame taken, and its two edges taken from the extended style.
-    /// No `WM_SIZE` follows, as measured for a window already the screen's
-    /// size, and no z-order is kept, the desk keeping none. 1; 0 for a
-    /// window not here or gone on the way, the rest unsent. Callers:
+    /// index, `l` 0) around the value kept; the window placed at the
+    /// screen's whole and shown, as [`Front::place_whole`] sends it; then a
+    /// lone `WM_WINDOWPOSCHANGING`, a z-order call that moves and sizes
+    /// nothing, with no `WM_WINDOWPOSCHANGED` after it. The values kept are
+    /// a reading, the run keeping no structure: a popup with a system menu,
+    /// its caption and thick frame taken, and its two edges taken from the
+    /// extended style. No `WM_SIZE` was measured, the window already the
+    /// screen's size, and no z-order is kept, the desk keeping none. 1; 0
+    /// for a window not here or gone on the way, the rest unsent. Callers:
     /// `draw-surfaces`' level.
     #[must_use]
     pub fn take_screen(&self, window: u32, mut call: impl FnMut(u32, &Message) -> u32) -> u32 {
@@ -828,14 +832,68 @@ impl<'d, S: Screen> Front<'d, S> {
                 return 0;
             }
         }
-        if self
-            .send(window, WM_WINDOWPOSCHANGING, 0, 0, &mut call)
-            .is_none()
-        {
+        let (width, height) = self.desk.screen().size();
+        if !self.place_whole(window, Rect::sized(0, 0, width, height), &mut call) {
             return 0;
         }
-        let (width, height) = self.desk.screen().size();
-        let rect = Rect::sized(0, 0, width, height);
+        u32::from(
+            self.send(window, WM_WINDOWPOSCHANGING, 0, 0, &mut call)
+                .is_some(),
+        )
+    }
+
+    /// Follows a display mode's change on `window`, as `DirectDraw`'s
+    /// `SetDisplayMode` does to the window an exclusive level was handed.
+    /// Not a front: no line of its own, the mode's call writing its own.
+    /// Each message is sent by `call`, in the order one probe's procedure
+    /// was measured being sent them inside that call under Wine: the window
+    /// placed at 0,0 at the mode's size and shown, as
+    /// [`Front::place_whole`] sends it, a new client size answered by
+    /// `WM_SIZE` from inside the `WM_WINDOWPOSCHANGED`'s `DefWindowProcA`
+    /// ([`Front::def_window_proc_by`]); then `WM_DISPLAYCHANGE`, `w` the
+    /// bits, `l` the size, width low. No `WM_MOVE` is sent, none measured.
+    /// The desk's screen keeps its size: `GetSystemMetrics` answers as
+    /// before. 1; 0 for a window not here or gone on the way, the rest
+    /// unsent. Callers: the game file's mode.
+    #[must_use]
+    pub fn follow_mode(
+        &self,
+        window: u32,
+        width: i32,
+        height: i32,
+        bits: u32,
+        mut call: impl FnMut(u32, &Message) -> u32,
+    ) -> u32 {
+        if !self.place_whole(window, Rect::sized(0, 0, width, height), &mut call) {
+            return 0;
+        }
+        let size = words(width, height);
+        u32::from(
+            self.send(window, WM_DISPLAYCHANGE, bits, size, &mut call)
+                .is_some(),
+        )
+    }
+
+    /// Places `window` at `rect`, shown, as a `SetWindowPos` sends it:
+    /// `WM_WINDOWPOSCHANGING`, the place kept, `WM_NCCALCSIZE` (1) and
+    /// `WM_WINDOWPOSCHANGED`, each by `call`, `l` 0, the desk keeping no
+    /// structure. A window whose client size the place changed is in
+    /// [`State::resized`](crate::desk::State) while its
+    /// `WM_WINDOWPOSCHANGED` is sent. False for a window not here or gone
+    /// on the way, the rest unsent.
+    fn place_whole(
+        &self,
+        window: u32,
+        rect: Rect,
+        call: &mut impl FnMut(u32, &Message) -> u32,
+    ) -> bool {
+        if self
+            .send(window, WM_WINDOWPOSCHANGING, 0, 0, &mut *call)
+            .is_none()
+        {
+            return false;
+        }
+        let size_before = self.client_words(window).map(|(size, _)| size);
         let before = {
             let mut state = self.desk.state();
             let before = state.window_mut(window).map(|row| {
@@ -849,11 +907,19 @@ impl<'d, S: Screen> Front<'d, S> {
             before
         };
         if before.is_none() {
-            return 0;
+            return false;
         }
         self.desk.screen().place(window, rect, true);
-        let placing = [(WM_NCCALCSIZE, 1, 0), (WM_WINDOWPOSCHANGED, 0, 0)];
-        u32::from(self.sends(window, &placing, &mut call))
+        if self.send(window, WM_NCCALCSIZE, 1, 0, &mut *call).is_none() {
+            return false;
+        }
+        let size_after = self.client_words(window).map(|(size, _)| size);
+        if size_after != size_before {
+            self.desk.state().resized.insert(window);
+        }
+        let changed = self.send(window, WM_WINDOWPOSCHANGED, 0, 0, &mut *call);
+        self.desk.state().resized.remove(&window);
+        changed.is_some()
     }
 
     /// The long `index` names: the procedure, the style, the extended
@@ -988,10 +1054,38 @@ impl<'d, S: Screen> Front<'d, S> {
     /// `WM_ERASEBKGND` 1, as Wine's answered a class with a brush, the desk
     /// keeping none to judge by and erasing nothing; `WM_CLOSE` destroys
     /// the window and answers 0; `WM_PAINT` ends its waiting paint and
-    /// answers 0; any other message 0. Callers: the shell, the game file,
-    /// the launcher.
+    /// answers 0; any other message 0. It sends nothing: a window its
+    /// placing resized is answered as [`Front::def_window_proc_by`] answers
+    /// it, its `WM_SIZE` run by no procedure. Callers: the shell, the
+    /// launcher.
     #[must_use]
     pub fn def_window_proc(&self, window: u32, message: u32, w: u32, l: u32) -> u32 {
+        self.def_window_proc_by(window, message, w, l, |_, _| 0)
+    }
+
+    /// `DefWindowProcA`, what it sends sent by `call`: `def_window_proc`'s
+    /// answers, and for `WM_WINDOWPOSCHANGED` a window its placing gave a
+    /// new client size ([`Front::place_whole`]) sent `WM_SIZE`, `w` 0, `l`
+    /// the client's size, as Wine's was measured sending it there; once,
+    /// the window then taken out. No lock is held while `call` runs, the
+    /// procedure free to call the desk again. The line comes after what it
+    /// sent. Callers: the game file.
+    #[must_use]
+    pub fn def_window_proc_by(
+        &self,
+        window: u32,
+        message: u32,
+        w: u32,
+        l: u32,
+        call: impl FnOnce(u32, &Message) -> u32,
+    ) -> u32 {
+        if message == WM_WINDOWPOSCHANGED {
+            let resized = self.desk.state().resized.remove(&window);
+            let size = self.client_words(window).map(|(size, _)| size);
+            if let (true, Some(size)) = (resized, size) {
+                let _ = self.send(window, WM_SIZE, 0, size, call);
+            }
+        }
         let answer = match message {
             WM_NCHITTEST => HTCLIENT,
             WM_NCCREATE | WM_NCACTIVATE | WM_ERASEBKGND => 1,
