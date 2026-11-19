@@ -11,9 +11,12 @@
 //! a back and is itself a [`Screen`]: each event the back raised is applied
 //! to the keys before the desk queues it. Events in, the keys out.
 //!
-//! The 8 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
+//! The 9 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
 //! `ShowCursor`, `LoadCursorA`, `ClipCursor`, `GetAsyncKeyState`,
-//! `GetKeyState` and `MapVirtualKeyA`. Each front's doc names its callers
+//! `GetKeyState`, `MapVirtualKeyA` and `GetFocus`, the last reading the
+//! focus `window`'s desk keeps; it has the desk's front alone, its
+//! `user32` front coming with its first measured run under Wine. Each
+//! front's doc names its callers
 //! by file: the shell, the game file, the launcher; a game's rows crate
 //! names the files. The key map, [`map`], answers `MapVirtualKeyA`'s
 //! character, `TranslateMessage`'s through [`Screen::character`], and a key

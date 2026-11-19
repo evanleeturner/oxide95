@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 8 fronts: one file's keyboard and pointer calls over its program's
+//! The 9 fronts: one file's keyboard and pointer calls over its program's
 //! [`Desk`], kept beside its back by [`Input`], each answering in the
 //! file's numbers with one `imp.call` line. A polled name pumps the back
 //! first, so it reads the keys as the host left them.
@@ -178,5 +178,16 @@ impl<'d, S: Screen> Front<'d, S> {
         };
         self.line(self.file.calls.map_virtual_key, &[code, kind], &[], answer);
         answer
+    }
+
+    /// `GetFocus`: the window holding the keyboard focus, 0 none, as the desk
+    /// keeps it; `window`'s `CreateWindowExA`, `ShowWindow`, `SetFocus` and
+    /// `DestroyWindow` move it. The desk keeps one queue, so every caller is
+    /// on the calling thread's. Callers: the game file.
+    #[must_use]
+    pub fn get_focus(&self) -> u32 {
+        let focus = self.desk.state().focus;
+        self.line(self.file.calls.get_focus, &[], &[], focus);
+        focus
     }
 }

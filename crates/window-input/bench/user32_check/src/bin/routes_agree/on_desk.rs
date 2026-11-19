@@ -65,6 +65,7 @@ static INPUT_CALLS: InputCalls = InputCalls {
     get_async_key_state: "USER32!GetAsyncKeyState",
     get_key_state: "USER32!GetKeyState",
     map_virtual_key: "USER32!MapVirtualKeyA",
+    get_focus: "USER32!GetFocus",
 };
 static ROW: Row = Row {
     file: "routes_agree",

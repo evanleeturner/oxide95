@@ -49,6 +49,7 @@ static INPUT_CALLS: Calls = Calls {
     get_async_key_state: "USER32!GetAsyncKeyState",
     get_key_state: "USER32!GetKeyState",
     map_virtual_key: "USER32!MapVirtualKeyA",
+    get_focus: "USER32!GetFocus",
 };
 pub static INPUT_ROW: Row = Row {
     file: "loop_checks",

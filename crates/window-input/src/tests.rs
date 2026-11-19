@@ -5,7 +5,7 @@
 //! so. The rows are a test's, their names the
 //! `USER32!` spellings the layer logs.
 use window::desk::Desk;
-use window::front::Front as WindowFront;
+use window::front::{Create, Front as WindowFront};
 use window::page::Page;
 use window::table::{Calls as WindowCalls, Row as WindowRow};
 use window::{Event, Rect};
@@ -24,6 +24,7 @@ static CALLS: Calls = Calls {
     get_async_key_state: "USER32!GetAsyncKeyState",
     get_key_state: "USER32!GetKeyState",
     map_virtual_key: "USER32!MapVirtualKeyA",
+    get_focus: "USER32!GetFocus",
 };
 
 static ROW: Row = Row {
@@ -517,4 +518,57 @@ fn a_tap_between_two_reads_answers_1() {
         });
     }
     assert_eq!(front.get_async_key_state(0x41), 1);
+}
+
+/// `GetFocus` answers the desk's focus as `window`'s calls move it: 0 before
+/// any window, each window made shown, the one `SetFocus` names, and the
+/// newest shown window left once the holder is destroyed.
+#[test]
+fn get_focus_answers_the_window_the_desk_gave_the_focus() {
+    let desk = desk();
+    let front = Front::new(&ROW, &desk);
+    let windows = WindowFront::new(&WINDOW_ROW, &desk);
+    let shown = |width, height| {
+        windows.create_window(&Create {
+            ex_style: 0,
+            class: b"Test",
+            title: b"Test",
+            style: 0x9000_0000,
+            place: [0, 0, width, height],
+            parent: 0,
+            menu: 0,
+            param: 0,
+        })
+    };
+    let mut answers = Vec::new();
+    let lines = debug_lines(|| {
+        answers.push(front.get_focus());
+        let _ = windows.register_class(0, 0x0040_1000, 0, 0, b"Test");
+        let first = shown(0x280, 0x1e0);
+        answers.push(front.get_focus());
+        let _ = shown(0x140, 0xf0);
+        answers.push(front.get_focus());
+        let _ = windows.set_focus(first);
+        answers.push(front.get_focus());
+        let _ = windows.destroy_window(first);
+        answers.push(front.get_focus());
+    });
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("GetFocus"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!GetFocus v=0 by=window-input",
+            "imp.call c=USER32!GetFocus v=10020 by=window-input",
+            "imp.call c=USER32!GetFocus v=10022 by=window-input",
+            "imp.call c=USER32!GetFocus v=10020 by=window-input",
+            "imp.call c=USER32!GetFocus v=10022 by=window-input",
+        ]
+    );
+    assert_eq!(
+        answers,
+        [0, 0x0001_0020, 0x0001_0022, 0x0001_0020, 0x0001_0022]
+    );
 }

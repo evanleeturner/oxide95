@@ -63,6 +63,7 @@ static CALLS: Calls = Calls {
     get_async_key_state: "GetAsyncKeyState",
     get_key_state: "GetKeyState",
     map_virtual_key: "MapVirtualKeyA",
+    get_focus: "GetFocus",
 };
 static ROW: Row = Row {
     file: "surfaces_page",
