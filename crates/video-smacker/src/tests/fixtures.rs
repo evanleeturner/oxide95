@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The clips the tests read, built here and nowhere else.
 use super::writer::{
-    FULL, Frame, HEADER_BYTES, MONO, SOLID, Trees, VOID, clip, kind, palette_chunk, sound_chunk,
-    sound_from_bits,
+    FULL, Frame, HEADER_BYTES, MONO, SOLID, Trees, VOID, clip, eight_bit_sound_chunk, kind,
+    palette_chunk, sound_chunk, sound_from_bits,
 };
 use crate::{Clip, Picture};
 
@@ -10,6 +10,8 @@ use crate::{Clip, Picture};
 const KIND_MARKS: [u16; 3] = [0x00f4, 0x00f8, 0x00fc];
 const MARKS: [u16; 3] = [0xaaa0, 0xaaa1, 0xaaa2];
 pub(super) const SIXTEEN_PACKED: u32 = (1 << 31) | (1 << 30) | (1 << 29);
+/// A packed track's form word with the 16-bit bit clear.
+const EIGHT_PACKED: u32 = (1 << 31) | (1 << 30);
 pub(super) const STEREO: u32 = 1 << 28;
 pub(super) const HZ: u32 = 22050;
 
@@ -283,20 +285,64 @@ pub(super) fn sound_chunks(channels: usize) -> [Vec<i16>; 3] {
     })
 }
 
+/// The stored samples of `eight_bit_sound_clip`'s three chunks, left then
+/// right when stereo: both ends of the byte, a wrap of 8 bits each way, and
+/// the two channels' firsts apart.
+pub(super) fn eight_bit_chunks(channels: usize) -> [Vec<u8>; 3] {
+    let mono: [Vec<u8>; 3] = [
+        vec![128, 0, 255, 1, 254, 127],
+        vec![7, 7, 7, 8],
+        vec![200, 40],
+    ];
+    if channels == 1 {
+        return mono;
+    }
+    mono.map(|left| {
+        left.iter()
+            .flat_map(|&sample| [sample, sample.wrapping_mul(3).wrapping_add(7)])
+            .collect()
+    })
+}
+
 /// A clip of 5 frames: sound, sound, none, a chunk saying no data, sound.
 pub(super) fn sound_clip(channels: usize) -> Vec<u8> {
+    let chunks = sound_chunks(channels);
+    let form = SIXTEEN_PACKED | HZ | if channels == 2 { STEREO } else { 0 };
+    let largest = u32::try_from(chunks[0].len() * 2).expect("a test's sound fits");
+    clip_with_sound(
+        chunks.map(|samples| sound_chunk(channels, &samples)),
+        form,
+        largest,
+    )
+}
+
+/// `sound_clip`'s frames with an 8-bit track: `eight_bit_chunks`' samples.
+pub(super) fn eight_bit_sound_clip(channels: usize) -> Vec<u8> {
+    let chunks = eight_bit_chunks(channels);
+    let form = EIGHT_PACKED | HZ | if channels == 2 { STEREO } else { 0 };
+    let largest = u32::try_from(chunks[0].len()).expect("a test's sound fits");
+    clip_with_sound(
+        chunks.map(|samples| eight_bit_sound_chunk(channels, &samples)),
+        form,
+        largest,
+    )
+}
+
+/// 5 frames, the three sound chunks given: sound, sound, none, a chunk
+/// saying no data, sound; `form` and `largest` are track 0's words.
+fn clip_with_sound(chunks: [Vec<u8>; 3], form: u32, largest: u32) -> Vec<u8> {
     let kinds = [kind(SOLID, 63, 3), kind(VOID, 63, 0)];
     let trees = Trees::new(None, None, None, Some((&kinds, KIND_MARKS)));
-    let [first, second, third] = sound_chunks(channels);
+    let [first, second, third] = chunks;
     let unchanged = || trees.video().kind(kind(VOID, 63, 0)).bytes();
     let frames = [
         Frame {
             palette: Some(whole_palette()),
-            sound: Some(sound_chunk(channels, &first)),
+            sound: Some(first),
             video: trees.video().kind(kind(SOLID, 63, 3)).bytes(),
         },
         Frame {
-            sound: Some(sound_chunk(channels, &second)),
+            sound: Some(second),
             video: unchanged(),
             ..Frame::default()
         },
@@ -310,13 +356,11 @@ pub(super) fn sound_clip(channels: usize) -> Vec<u8> {
             ..Frame::default()
         },
         Frame {
-            sound: Some(sound_chunk(channels, &third)),
+            sound: Some(third),
             video: unchanged(),
             ..Frame::default()
         },
     ];
-    let form = SIXTEEN_PACKED | HZ | if channels == 2 { STEREO } else { 0 };
-    let largest = u32::try_from(first.len() * 2).expect("a test's sound fits");
     clip(8, 8, &trees, &frames, Some((form, largest)))
 }
 

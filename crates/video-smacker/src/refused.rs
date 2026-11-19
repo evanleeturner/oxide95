@@ -46,8 +46,6 @@ pub enum Refused {
     TooLarge,
     /// A clip of no frames.
     NoFrames,
-    /// A track of 8-bit samples.
-    EightBitSound,
     /// A track in either of the perceptual codec forms.
     BinkAudio,
     /// A track stored unpacked.
@@ -86,7 +84,6 @@ impl Refused {
             Self::SizeNotBlocks => "size-not-blocks",
             Self::TooLarge => "too-large",
             Self::NoFrames => "no-frames",
-            Self::EightBitSound => "eight-bit-sound",
             Self::BinkAudio => "bink-audio",
             Self::RawSound => "raw-sound",
             Self::SecondTrack => "second-track",

@@ -54,11 +54,14 @@ pub struct Header {
     pub track: Option<Track>,
 }
 
-/// A sound track: always packed 16-bit samples.
+/// A packed sound track. Its samples come out 16-bit whatever the stored
+/// width: an 8-bit sample `s` as `(s - 128) << 8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Track {
     /// 1 or 2; 2 interleaves left then right.
     pub channels: u8,
+    /// The stored width, 8 or 16; [`Track::largest_unpacked`] counts in it.
+    pub bits: u8,
     /// Samples a second, a channel.
     pub hz: u32,
     /// The most bytes any one frame's sound unpacks to.
@@ -184,15 +187,13 @@ fn read_track(head: &[u8]) -> Result<Option<Track>, Refused> {
     if rate & PACKED == 0 {
         return Err(Refused::RawSound);
     }
-    if rate & SIXTEEN == 0 {
-        return Err(Refused::EightBitSound);
-    }
     let largest_unpacked = word(head, 6);
     if largest_unpacked > MOST_SOUND_BYTES {
         return Err(Refused::TooLarge);
     }
     Ok(Some(Track {
         channels: if rate & STEREO != 0 { 2 } else { 1 },
+        bits: if rate & SIXTEEN != 0 { 16 } else { 8 },
         hz: rate & 0x00ff_ffff,
         largest_unpacked,
     }))

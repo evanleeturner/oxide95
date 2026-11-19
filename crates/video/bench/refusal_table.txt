@@ -16,7 +16,6 @@ size-past too-large
 size-just-past too-large
 largest-past too-large
 frames-0 no-frames
-track-eight eight-bit-sound
 track-bink-26 bink-audio
 track-bink-27 bink-audio
 track-raw raw-sound

@@ -238,9 +238,9 @@ pub(super) fn palette_chunk(runs: &[u8]) -> Vec<u8> {
     chunk
 }
 
-/// A sound chunk of whole 16-bit samples, interleaved left then right.
-pub(super) fn sound_chunk(channels: usize, samples: &[i16]) -> Vec<u8> {
-    let track: Vec<Vec<i16>> = (0..channels)
+/// Each channel's samples, from samples interleaved left then right.
+fn by_channel<T: Copy>(channels: usize, samples: &[T]) -> Vec<Vec<T>> {
+    (0..channels)
         .map(|channel| {
             samples
                 .iter()
@@ -249,7 +249,12 @@ pub(super) fn sound_chunk(channels: usize, samples: &[i16]) -> Vec<u8> {
                 .copied()
                 .collect()
         })
-        .collect();
+        .collect()
+}
+
+/// A sound chunk of whole 16-bit samples, interleaved left then right.
+pub(super) fn sound_chunk(channels: usize, samples: &[i16]) -> Vec<u8> {
+    let track = by_channel(channels, samples);
     let deltas: Vec<Vec<i16>> = track
         .iter()
         .map(|one| {
@@ -287,6 +292,39 @@ pub(super) fn sound_chunk(channels: usize, samples: &[i16]) -> Vec<u8> {
         }
     }
     let unpacked = u32::try_from(samples.len() * 2).expect("a test's sound fits");
+    sound_from_bits(unpacked, &out.bytes)
+}
+
+/// A sound chunk of whole 8-bit samples as stored, interleaved left then
+/// right: one byte tree a channel, then one starting byte a channel, right
+/// first, then the deltas, left first.
+pub(super) fn eight_bit_sound_chunk(channels: usize, samples: &[u8]) -> Vec<u8> {
+    let track = by_channel(channels, samples);
+    let deltas: Vec<Vec<u8>> = track
+        .iter()
+        .map(|one| {
+            one.windows(2)
+                .map(|pair| pair[1].wrapping_sub(pair[0]))
+                .collect()
+        })
+        .collect();
+    let mut out = BitWriter::default();
+    out.bit(true);
+    out.bit(channels == 2);
+    out.bit(false);
+    let paths: Vec<Paths<u8>> = deltas
+        .iter()
+        .map(|one| byte_tree(&mut out, &one.iter().copied().collect()))
+        .collect();
+    for one in track.iter().rev() {
+        out.byte(one[0]);
+    }
+    for at in 0..deltas[0].len() {
+        for (one, path) in deltas.iter().zip(&paths) {
+            out.path(&path[&one[at]]);
+        }
+    }
+    let unpacked = u32::try_from(samples.len()).expect("a test's sound fits");
     sound_from_bits(unpacked, &out.bytes)
 }
 

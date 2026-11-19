@@ -100,7 +100,6 @@ fn each_track_form_with_no_code_is_refused_by_name() {
     let clip = sound_clip(1);
     let present = 1 << 30;
     let cases = [
-        (SIXTEEN_PACKED & !(1 << 29), Refused::EightBitSound),
         (SIXTEEN_PACKED | (1 << 26), Refused::BinkAudio),
         (SIXTEEN_PACKED | (1 << 27), Refused::BinkAudio),
         (present | (1 << 29), Refused::RawSound),

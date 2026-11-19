@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A track's samples, its forms and the chunks refused.
-use super::fixtures::{HZ, sound_chunks, sound_clip};
+use super::fixtures::{HZ, eight_bit_chunks, eight_bit_sound_clip, sound_chunks, sound_clip};
 use super::test_log::debug_lines;
 use super::writer::sound_from_bits;
 use crate::sound::unpack;
@@ -34,15 +34,40 @@ fn a_track_unpacks_to_its_own_samples() {
     }
 }
 
-/// The header says what the track is.
+/// An 8-bit track's stored bytes come back widened to 16 bits as the
+/// decoder compared against widens them, `(s - 128) << 8`, across a wrap of
+/// the byte both ways.
+#[test]
+fn an_eight_bit_track_unpacks_widened() {
+    for channels in [1, 2] {
+        let widened = eight_bit_chunks(channels).map(|stored| {
+            stored
+                .iter()
+                .map(|&s| (i16::from(s) - 128) << 8)
+                .collect::<Vec<i16>>()
+        });
+        let [first, second, third] = widened;
+        assert_eq!(
+            samples_by_frame(&eight_bit_sound_clip(channels)),
+            [first, second, vec![], vec![], third],
+            "{channels} channels"
+        );
+    }
+}
+
+/// The header says what the track is, its stored width included.
 #[test]
 fn the_header_says_the_tracks_form() {
     for channels in [1, 2u8] {
-        let clip = Clip::parse(&sound_clip(usize::from(channels))).expect("a fixture parses");
-        let track = clip.header().track.expect("the clip declares a track");
+        let forms = [sound_clip, eight_bit_sound_clip].map(|build| {
+            let clip = Clip::parse(&build(usize::from(channels))).expect("a fixture parses");
+            let track = clip.header().track.expect("the clip declares a track");
+            (track.channels, track.bits, track.hz, track.largest_unpacked)
+        });
+        let largest = 6 * u32::from(channels);
         assert_eq!(
-            (track.channels, track.hz, track.largest_unpacked),
-            (channels, HZ, 12 * u32::from(channels))
+            forms,
+            [(channels, 16, HZ, 2 * largest), (channels, 8, HZ, largest)]
         );
     }
 }
@@ -60,6 +85,7 @@ fn reading_sound_stays_on_the_frame_and_says_how_many_samples() {
 
 const STEREO_TRACK: Track = Track {
     channels: 2,
+    bits: 16,
     hz: HZ,
     largest_unpacked: 16,
 };
@@ -78,7 +104,7 @@ fn a_chunk_that_does_not_fit_its_track_is_refused_by_name() {
         (3, flags(true, true, true), Refused::SoundChunk),
         (6, flags(true, true, true), Refused::SoundChunk),
         (8, flags(true, false, true), Refused::SoundChunk),
-        (8, flags(true, true, false), Refused::EightBitSound),
+        (8, flags(true, true, false), Refused::SoundChunk),
         (8, flags(true, true, true), Refused::Truncated(Part::Sound)),
     ];
     for (length, first, refused) in cases {
@@ -89,6 +115,15 @@ fn a_chunk_that_does_not_fit_its_track_is_refused_by_name() {
             "{length} {first}"
         );
     }
+    let eight_bit = Track {
+        bits: 8,
+        ..STEREO_TRACK
+    };
+    let sixteen_bit_chunk = sound_from_bits(8, &[flags(true, true, true)]);
+    assert_eq!(
+        unpack(&sixteen_bit_chunk[4..], &eight_bit),
+        Err(Refused::SoundChunk)
+    );
     assert_eq!(
         unpack(&[1], &STEREO_TRACK),
         Err(Refused::Truncated(Part::Sound))

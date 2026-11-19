@@ -109,10 +109,6 @@ fn cuts() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("frames-0", with_word(&sound, FRAMES_WORD, 0)),
         (
-            "track-eight",
-            with_word(&sound, TRACK_WORD, SIXTEEN_PACKED & !(1 << 29)),
-        ),
-        (
             "track-bink-26",
             with_word(&sound, TRACK_WORD, SIXTEEN_PACKED | 1 << 26),
         ),
