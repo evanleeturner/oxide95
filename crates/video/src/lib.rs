@@ -18,9 +18,10 @@
 //!   asks plays its clip silent. `smack_sound_use_direct_sound` answers 1
 //!   whatever object it is handed: the door, never `DirectSound`, carries the
 //!   sound.
-//! - **A named stop:** `smack_to_buffer_rect` writes nothing and answers 0, its
-//!   `video.refused` line saying why: no neutral published source places the
-//!   handle's fields for the rectangle it sets.
+//! - **The changed rectangle:** after each painted frame, `smack_to_buffer_rect`
+//!   answers 1 once, the whole picture written to the handle's four rectangle
+//!   fields, then 0 until the next frame. The whole picture covers every block
+//!   the frame changed, so a caller that copies the rectangle copies them all.
 //! - **Two questions stay open, each one flag in [`Choices`]:** what
 //!   `smack_goto(1)` names, and whether a void block reaches the target.
 //! - **Refused by name:** a handle no clip holds, a `smack_goto` past the clip, a

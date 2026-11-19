@@ -41,9 +41,6 @@ const NULL_BUFFER: &str = "null-buffer";
 const NO_TARGET: &str = "no-target";
 /// A frame the decoder refused; its own `smk.refused` line gives the reason.
 const DECODER: &str = "decoder";
-/// `smack_to_buffer_rect`'s stop: no neutral published source places the
-/// handle's fields for the rectangle it sets, so none is written.
-const RECT_UNPLACED: &str = "rect-fields-unplaced";
 
 /// The library's bit for a clip's first track, in `smack_open`'s flags and
 /// `smack_sound_in_track`'s mask. The 6 bits above it name tracks the decoder
@@ -93,6 +90,15 @@ fn line(call: &str, arguments: &[u64], answer: Option<u64>) {
         ),
         None => log::debug!(c = call, a:% = Numbers(arguments), by = BY; "imp.call"),
     }
+}
+
+/// The one line of a front that wrote numbers where the caller reads them, `o`
+/// those numbers.
+fn line_wrote(call: &str, arguments: &[u64], wrote: &[u64], answer: u64) {
+    log::debug!(
+        c = call, a:% = Numbers(arguments), o:% = Numbers(wrote), v:% = Numbers(&[answer]),
+        by = BY; "imp.call"
+    );
 }
 
 /// A front's named refusal.
@@ -153,6 +159,8 @@ struct Playing {
     stream: Option<u32>,
     /// The next paint writes the whole picture: what the target shows is unknown.
     whole_next: bool,
+    /// A frame was painted since `smack_to_buffer_rect` last answered a rectangle.
+    rect_owed: bool,
     /// A frame's length.
     period_us: u64,
     /// `anchor_frame` is due at `anchor_us`, and each later frame a period on.
@@ -172,6 +180,7 @@ impl Playing {
             target: None,
             stream: None,
             whole_next: false,
+            rect_owed: false,
             period_us: u64::from(header.frame_us),
             anchor_us: now_us,
             anchor_frame: 0,
@@ -214,6 +223,7 @@ impl Playing {
         let whole = !follows || self.whole_next || void_blocks == VoidBlocks::Written;
         self.whole_next = false;
         self.painted = Some(frame);
+        self.rect_owed = true;
         self.write(whole);
         Ok(samples)
     }
@@ -400,23 +410,32 @@ impl<C: Clock, B: ClipBytes, S: SoundDoor> Videos<C, B, S> {
         );
     }
 
-    /// `_SmackToBufferRect`, a named stop: writes nothing and answers 0, no
-    /// rectangle, its `video.refused` line saying why. The rectangle it sets lands
-    /// in the handle at fields no neutral published source places, so none is
-    /// guessed. `surface` is kept in the line and changes nothing.
+    /// `_SmackToBufferRect`: the first call after each painted frame writes the
+    /// rectangle the frame changed to the handle's four rectangle fields and
+    /// answers 1; the next answers 0 and writes nothing, until a frame is painted
+    /// again. The rectangle is the whole picture, `(0, 0, width, height)`: it
+    /// covers every block the frame changed, and some it did not. `surface` is
+    /// kept in the line and changes nothing.
     pub fn smack_to_buffer_rect(&mut self, handle: *const Handle, surface: u32) -> u32 {
-        let why = if self.find(handle).is_some() {
-            RECT_UNPLACED
-        } else {
-            UNKNOWN_HANDLE
-        };
-        refuse(TO_BUFFER_RECT, why);
-        line(
-            TO_BUFFER_RECT,
-            &[address(handle), u64::from(surface)],
-            Some(0),
-        );
-        0
+        let arguments = [address(handle), u64::from(surface)];
+        match self.find(handle) {
+            Some(one) if one.rect_owed => {
+                one.rect_owed = false;
+                let held = &mut *one.handle;
+                (held.rect_left, held.rect_top) = (0, 0);
+                (held.rect_width, held.rect_height) = (held.width, held.height);
+                let wrote = [0, 0, u64::from(held.width), u64::from(held.height)];
+                line_wrote(TO_BUFFER_RECT, &arguments, &wrote, 1);
+                1
+            }
+            found => {
+                if found.is_none() {
+                    refuse(TO_BUFFER_RECT, UNKNOWN_HANDLE);
+                }
+                line(TO_BUFFER_RECT, &arguments, Some(0));
+                0
+            }
+        }
     }
 
     /// `_SmackDoFrame`: paints the cursor's frame and pushes its samples, and does

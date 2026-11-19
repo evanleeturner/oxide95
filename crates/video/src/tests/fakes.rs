@@ -147,7 +147,7 @@ impl Buffer {
     }
 }
 
-/// The 5 fields, read through the pointer as a caller reads them.
+/// The first 5 fields, read through the pointer as a caller reads them.
 pub(super) fn read_handle(handle: *const Handle) -> (u32, u32, u32, u32, [u8; PALETTE_BYTES]) {
     // SAFETY: a handle `smack_open` answered and no close has taken.
     unsafe {
@@ -158,6 +158,19 @@ pub(super) fn read_handle(handle: *const Handle) -> (u32, u32, u32, u32, [u8; PA
             (*handle).palette_changed,
             (*handle).palette,
         )
+    }
+}
+
+/// The 4 rectangle fields, read through the pointer as a caller reads them.
+pub(super) fn read_rect(handle: *const Handle) -> [u32; 4] {
+    // SAFETY: a handle `smack_open` answered and no close has taken.
+    unsafe {
+        [
+            (*handle).rect_left,
+            (*handle).rect_top,
+            (*handle).rect_width,
+            (*handle).rect_height,
+        ]
     }
 }
 

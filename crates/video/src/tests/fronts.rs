@@ -3,7 +3,7 @@
 use std::ptr;
 
 use super::clips::{long_clip, painting_clip, track_clip};
-use super::fakes::{Buffer, Mute, direct, holding, holding_with, read_handle};
+use super::fakes::{Buffer, Mute, direct, holding, holding_with, read_handle, read_rect};
 use super::test_log::debug_lines;
 use crate::{Choices, GotoBase, Handle, Place, VoidBlocks};
 
@@ -319,35 +319,58 @@ fn a_door_that_plays_nothing_leaves_every_clip_silent_at_all_10_fronts() {
     }
 }
 
+/// The first call after each painted frame answers 1, the whole picture written to
+/// the handle's four rectangle fields; the next answers 0 and leaves them, until
+/// the next frame. Before any frame it answers 0, and a handle no clip holds is
+/// refused by name. The buffer is never touched.
 #[test]
-fn to_buffer_rect_is_a_named_stop_that_writes_nothing_and_answers_0() {
+fn to_buffer_rect_answers_the_whole_picture_once_after_each_painted_frame() {
     let bytes = painting_clip();
     let mut videos = holding(&bytes, 0, Choices::default());
     let mut buffer = Buffer::sized(16, 8);
     let handle = videos.smack_open(b"a.smk", 0, 0);
     buffer.name_to(&mut videos, handle);
-    videos.smack_do_frame(handle);
-    let (held, shown) = (read_handle(handle), buffer.pixels.clone());
     let gone = ptr::dangling::<Handle>();
+    let (mut answers, mut rects, mut shown) = (Vec::new(), Vec::new(), Vec::new());
     let lines = debug_lines(|| {
-        assert_eq!(videos.smack_to_buffer_rect(handle, 0), 0);
-        assert_eq!(videos.smack_to_buffer_rect(handle, 0x8000_0000), 0);
-        assert_eq!(videos.smack_to_buffer_rect(gone, 0), 0);
+        let mut ask = |videos: &mut crate::Videos<_, _, _>, at, surface| {
+            answers.push(videos.smack_to_buffer_rect(at, surface));
+            rects.push(read_rect(handle));
+        };
+        ask(&mut videos, handle, 0);
+        videos.smack_do_frame(handle);
+        shown.push(buffer.pixels.clone());
+        ask(&mut videos, handle, 0);
+        ask(&mut videos, handle, 0);
+        videos.smack_next_frame(handle);
+        videos.smack_do_frame(handle);
+        shown.push(buffer.pixels.clone());
+        ask(&mut videos, handle, 0x8000_0000);
+        ask(&mut videos, gone, 0);
+        shown.push(buffer.pixels.clone());
     });
-    assert_eq!(read_handle(handle), held, "the handle as it was");
-    assert_eq!(buffer.pixels, shown, "the buffer as it was");
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("SmackToBufferRect"))
+        .collect();
     let (at, gone) = (handle.addr(), gone.addr());
     assert_eq!(
         lines,
         [
-            "video.refused c=SMACKW32!SmackToBufferRect w=rect-fields-unplaced".to_owned(),
             format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},0 v=0 by=video"),
-            "video.refused c=SMACKW32!SmackToBufferRect w=rect-fields-unplaced".to_owned(),
-            format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},80000000 v=0 by=video"),
+            format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},0 o=0,0,10,8 v=1 by=video"),
+            format!("imp.call c=SMACKW32!SmackToBufferRect a={at:x},0 v=0 by=video"),
+            format!(
+                "imp.call c=SMACKW32!SmackToBufferRect a={at:x},80000000 o=0,0,10,8 v=1 by=video"
+            ),
             "video.refused c=SMACKW32!SmackToBufferRect w=unknown-handle".to_owned(),
             format!("imp.call c=SMACKW32!SmackToBufferRect a={gone:x},0 v=0 by=video"),
         ]
     );
+    assert_eq!(answers, [0, 1, 0, 1, 0]);
+    let whole = [0, 0, 0x10, 8];
+    assert_eq!(rects, [[0; 4], whole, whole, whole, whole]);
+    assert_eq!(shown[1], shown[2], "the buffer as the frame left it");
 }
 
 #[test]
