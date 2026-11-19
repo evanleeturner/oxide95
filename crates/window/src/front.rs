@@ -16,6 +16,31 @@ const WM_CLOSE: u32 = 0x10;
 const WM_QUIT: u32 = 0x12;
 const WM_NCHITTEST: u32 = 0x84;
 const WM_NCACTIVATE: u32 = 0x86;
+/// The messages `CreateWindowExA` sends a window it makes and shows.
+const WM_CREATE: u32 = 0x1;
+const WM_MOVE: u32 = 0x3;
+const WM_SIZE: u32 = 0x5;
+const WM_ACTIVATE: u32 = 0x6;
+const WM_SETFOCUS: u32 = 0x7;
+const WM_ERASEBKGND: u32 = 0x14;
+const WM_SHOWWINDOW: u32 = 0x18;
+const WM_ACTIVATEAPP: u32 = 0x1c;
+const WM_WINDOWPOSCHANGING: u32 = 0x46;
+const WM_WINDOWPOSCHANGED: u32 = 0x47;
+const WM_GETICON: u32 = 0x7f;
+const WM_NCCREATE: u32 = 0x81;
+const WM_NCCALCSIZE: u32 = 0x83;
+const WM_NCPAINT: u32 = 0x85;
+const WM_IME_SETCONTEXT: u32 = 0x281;
+const WM_QUERYNEWPALETTE: u32 = 0x30f;
+/// `WM_GETICON`'s `ICON_BIG` and `ICON_SMALL`.
+const ICON_BIG: u32 = 1;
+const ICON_SMALL: u32 = 0;
+/// `WM_IME_SETCONTEXT`'s `l`, `ISC_SHOWUIALL`: every part of the input
+/// method's window shown.
+const ISC_SHOWUIALL: u32 = 0xc000_000f;
+/// The answer to `WM_CREATE` that refuses the window, -1.
+const CREATE_REFUSED: u32 = u32::MAX;
 /// The key messages `TranslateMessage` reads, and the characters it posts.
 const WM_KEYDOWN: u32 = 0x100;
 const WM_KEYUP: u32 = 0x101;
@@ -90,6 +115,12 @@ fn next_focus(state: &crate::desk::State, leaving: u32) -> u32 {
         .rev()
         .find(|row| row.handle != leaving && row.shown && row.style & WS_CHILD == 0)
         .map_or(0, |row| row.handle)
+}
+
+/// Two numbers in one, as a message's `l` carries a size or a point: `low`
+/// in the low 16 bits, `high` in the high 16.
+const fn words(low: i32, high: i32) -> u32 {
+    (bits(high) << 16) | (bits(low) & 0xffff)
 }
 
 /// What `CreateWindowExA` is given.
@@ -194,10 +225,16 @@ impl<'d, S: Screen> Front<'d, S> {
     /// `CreateWindowExA`: a window of a registered class, its handle; 0
     /// for a class not registered. A top-level window takes
     /// `WS_CLIPSIBLINGS`, and one neither popup nor child `WS_CAPTION`, as
-    /// Windows gives them. Callers: the shell, the game file, the
-    /// launcher.
+    /// Windows gives them. Its procedure is run by `call` with the
+    /// messages a window is sent as it is made, as [`Self::made`] says; a
+    /// window refused or destroyed on the way is undone, the answer 0.
+    /// Callers: the shell, the game file, the launcher.
     #[must_use]
-    pub fn create_window(&self, create: &Create<'_>) -> u32 {
+    pub fn create_window(
+        &self,
+        create: &Create<'_>,
+        mut call: impl FnMut(u32, &Message) -> u32,
+    ) -> u32 {
         let (width, height) = self.desk.screen().size();
         let [mut left, mut top, mut wide, mut high] = create.place;
         if left == CW_USEDEFAULT {
@@ -225,23 +262,22 @@ impl<'d, S: Screen> Front<'d, S> {
                 class: create.class.to_vec(),
                 procedure,
                 rect,
-                style,
+                style: style & !WS_VISIBLE,
                 ex_style: create.ex_style,
                 user: 0,
                 longs: vec![0; usize::try_from(extra / 4).unwrap_or(0)],
                 title: create.title.to_vec(),
                 parent: create.parent,
-                shown: style & WS_VISIBLE != 0,
+                shown: false,
             });
-            if style & WS_VISIBLE != 0 && style & WS_CHILD == 0 {
-                state.focus = handle;
-            }
             handle
         });
         drop(state);
-        if handle != 0 && style & WS_VISIBLE != 0 {
-            self.desk.screen().place(handle, rect, true);
-        }
+        let handle = if handle == 0 {
+            0
+        } else {
+            self.made(handle, style, &mut call)
+        };
         let arguments = [
             create.ex_style,
             create.style,
@@ -261,6 +297,163 @@ impl<'d, S: Screen> Front<'d, S> {
             handle,
         );
         handle
+    }
+
+    /// Sends the window `handle`, made hidden for `style`, the messages a
+    /// window is sent as it is made, each by `call`, in the order Wine's
+    /// USER32 was measured sending them to a shown top-level popup:
+    /// `WM_NCCREATE`, `WM_NCCALCSIZE`, `WM_CREATE`, then `WM_SIZE` and
+    /// `WM_MOVE` with its client size and origin; then, for a `style`
+    /// holding `WS_VISIBLE`, it is shown as [`Self::shown`] says. Its
+    /// handle; 0 with the window undone when the procedure answers 0 to
+    /// `WM_NCCREATE` or -1 to `WM_CREATE`, or destroys it on the way.
+    fn made(&self, handle: u32, style: u32, call: &mut impl FnMut(u32, &Message) -> u32) -> u32 {
+        let created = self
+            .send(handle, WM_NCCREATE, 0, 0, &mut *call)
+            .filter(|&answer| answer != 0)
+            .and_then(|_| self.send(handle, WM_NCCALCSIZE, 0, 0, &mut *call))
+            .and_then(|_| self.send(handle, WM_CREATE, 0, 0, &mut *call))
+            .is_some_and(|answer| answer != CREATE_REFUSED);
+        if !created {
+            let _ = self.destroy(handle);
+            return 0;
+        }
+        let Some((size, at)) = self.client_words(handle) else {
+            return 0;
+        };
+        if !self.sends(handle, &[(WM_SIZE, 0, size), (WM_MOVE, 0, at)], call) {
+            return 0;
+        }
+        if style & WS_VISIBLE == 0 {
+            handle
+        } else {
+            self.shown(handle, call)
+        }
+    }
+
+    /// Shows the window `handle` as `CreateWindowExA` does for a style
+    /// holding `WS_VISIBLE`, each message sent by `call` in Wine's measured
+    /// order: `WM_SHOWWINDOW` (1) and `WM_WINDOWPOSCHANGING`, the window
+    /// placed on the back between them and the next; for a top-level window
+    /// `WM_GETICON` for the big icon and the small, then the focus taken:
+    /// `WM_QUERYNEWPALETTE`, `WM_ACTIVATEAPP` (1) when no window held the
+    /// focus, `WM_NCACTIVATE` (1), `WM_ACTIVATE` (1, the window that held
+    /// it), `WM_IME_SETCONTEXT` (1, `ISC_SHOWUIALL`), `WM_SETFOCUS` (the
+    /// window that held it); then `WM_NCPAINT` (1), `WM_ERASEBKGND` and
+    /// `WM_WINDOWPOSCHANGED`. Its handle; 0 once the procedure destroys it
+    /// on the way.
+    fn shown(&self, handle: u32, call: &mut impl FnMut(u32, &Message) -> u32) -> u32 {
+        let kept = {
+            let mut state = self.desk.state();
+            let held = state.focus;
+            state.window_mut(handle).map(|row| {
+                row.shown = true;
+                row.style |= WS_VISIBLE;
+                (row.style & WS_CHILD == 0, held)
+            })
+        };
+        let Some((top, held)) = kept else {
+            return 0;
+        };
+        if !self.sends(
+            handle,
+            &[(WM_SHOWWINDOW, 1, 0), (WM_WINDOWPOSCHANGING, 0, 0)],
+            call,
+        ) {
+            return 0;
+        }
+        let Some(rect) = self.desk.state().window(handle).map(|row| row.rect) else {
+            return 0;
+        };
+        self.desk.screen().place(handle, rect, true);
+        if top {
+            let mut taking = vec![
+                (WM_GETICON, ICON_BIG, 0),
+                (WM_GETICON, ICON_SMALL, 0),
+                (WM_QUERYNEWPALETTE, 0, 0),
+            ];
+            if held == 0 {
+                taking.push((WM_ACTIVATEAPP, 1, 0));
+            }
+            taking.extend([
+                (WM_NCACTIVATE, 1, 0),
+                (WM_ACTIVATE, 1, held),
+                (WM_IME_SETCONTEXT, 1, ISC_SHOWUIALL),
+            ]);
+            if !self.sends(handle, &taking, call) {
+                return 0;
+            }
+            self.desk.state().focus = handle;
+            if !self.sends(handle, &[(WM_SETFOCUS, held, 0)], call) {
+                return 0;
+            }
+        }
+        let painted = [
+            (WM_NCPAINT, 1, 0),
+            (WM_ERASEBKGND, 0, 0),
+            (WM_WINDOWPOSCHANGED, 0, 0),
+        ];
+        if self.sends(handle, &painted, call) {
+            handle
+        } else {
+            0
+        }
+    }
+
+    /// The window's client size and origin as `WM_SIZE` and `WM_MOVE`
+    /// carry them, each its width or x in the low word, its height or y in
+    /// the high; `None` for a window not here.
+    fn client_words(&self, window: u32) -> Option<(u32, u32)> {
+        let kept = self
+            .desk
+            .state()
+            .window(window)
+            .map(|row| (row.rect, row.style));
+        kept.map(|(rect, style)| {
+            let (frame, caption) = self.frame(style);
+            let width = (rect.right - rect.left - 2 * frame).max(0);
+            let height = (rect.bottom - rect.top - 2 * frame - caption).max(0);
+            (
+                words(width, height),
+                words(rect.left + frame, rect.top + frame + caption),
+            )
+        })
+    }
+
+    /// Sends `window` each of `messages`, `(message, w, l)`, by `call`, in
+    /// order: false once the window is gone, the rest unsent.
+    fn sends(
+        &self,
+        window: u32,
+        messages: &[(u32, u32, u32)],
+        call: &mut impl FnMut(u32, &Message) -> u32,
+    ) -> bool {
+        messages
+            .iter()
+            .all(|&(message, w, l)| self.send(window, message, w, l, &mut *call).is_some())
+    }
+
+    /// Runs `window`'s procedure by `call` with one message stamped with the
+    /// back's time, its answer; `None` for a window not here. No line:
+    /// `SendMessageA`'s is its front's.
+    fn send(
+        &self,
+        window: u32,
+        message: u32,
+        w: u32,
+        l: u32,
+        call: impl FnOnce(u32, &Message) -> u32,
+    ) -> Option<u32> {
+        let sent = Message {
+            window,
+            message,
+            w,
+            l,
+            time: self.desk.screen().now(),
+            ..Message::default()
+        };
+        self.procedure(window)
+            .map(|procedure| call(procedure, &sent))
     }
 
     /// `DestroyWindow`: 1, the window gone; 0 for one not here. Callers:
@@ -514,7 +707,8 @@ impl<'d, S: Screen> Front<'d, S> {
     /// is the answer, as a window just shown has it. What a 0 answer leaves
     /// in the caller's rectangle is the caller's: the published description
     /// names no value for it. `erase` is on the line and changes nothing, the
-    /// desk sending no `WM_ERASEBKGND`. Callers: the game file.
+    /// desk sending `WM_ERASEBKGND` only as a window is made. Callers: the
+    /// game file.
     #[must_use]
     pub fn get_update_rect(&self, window: u32, erase: u32) -> Option<Rect> {
         let kept = {
@@ -676,16 +870,18 @@ impl<'d, S: Screen> Front<'d, S> {
         answer
     }
 
-    /// `DefWindowProcA`: `WM_NCHITTEST` answers `HTCLIENT`,
-    /// `WM_NCACTIVATE` 1, `WM_CLOSE` destroys the window and answers 0,
-    /// `WM_PAINT` ends its waiting paint and answers 0;
-    /// any other message 0. Callers: the shell, the game file, the
-    /// launcher.
+    /// `DefWindowProcA`: `WM_NCHITTEST` answers `HTCLIENT`;
+    /// `WM_NCCREATE` 1, the window let be made; `WM_NCACTIVATE` 1;
+    /// `WM_ERASEBKGND` 1, as Wine's answered a class with a brush, the desk
+    /// keeping none to judge by and erasing nothing; `WM_CLOSE` destroys
+    /// the window and answers 0; `WM_PAINT` ends its waiting paint and
+    /// answers 0; any other message 0. Callers: the shell, the game file,
+    /// the launcher.
     #[must_use]
     pub fn def_window_proc(&self, window: u32, message: u32, w: u32, l: u32) -> u32 {
         let answer = match message {
             WM_NCHITTEST => HTCLIENT,
-            WM_NCACTIVATE => 1,
+            WM_NCCREATE | WM_NCACTIVATE | WM_ERASEBKGND => 1,
             WM_CLOSE => {
                 self.destroy(window);
                 0
@@ -834,17 +1030,7 @@ impl<'d, S: Screen> Front<'d, S> {
         l: u32,
         call: impl FnOnce(u32, &Message) -> u32,
     ) -> u32 {
-        let sent = Message {
-            window,
-            message,
-            w,
-            l,
-            time: self.desk.screen().now(),
-            ..Message::default()
-        };
-        let answer = self
-            .procedure(window)
-            .map_or(0, |procedure| call(procedure, &sent));
+        let answer = self.send(window, message, w, l, call).unwrap_or(0);
         self.line(
             self.file.calls.send_message,
             &[window, message, w, l],

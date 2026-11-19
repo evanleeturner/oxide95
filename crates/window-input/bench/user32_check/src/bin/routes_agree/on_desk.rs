@@ -130,6 +130,9 @@ pub fn run(plant: Plant) {
 }
 
 const WM_PAINT: u32 = 0xf;
+/// The first message a window is sent as it is made; the default
+/// procedure's 1 lets it be made.
+const WM_NCCREATE: u32 = 0x81;
 
 /// What runs here writes no line.
 fn quietly<T>(call: impl FnOnce() -> T) -> T {
@@ -185,11 +188,12 @@ impl OnDesk<'_> {
         }
     }
 
-    /// What the script's procedure does on this route: a paint handed to the
-    /// default procedure with no line, as the thin route's procedure hands it, so
-    /// the paint ends; any other message the script's answer.
+    /// What the script's procedure does on this route: a paint and a window's
+    /// first message handed to the default procedure with no line, as the thin
+    /// route's procedure hands them, so the paint ends and the window is made;
+    /// any other message the script's answer.
     fn procedure(&self, window: u32, message: u32, w: u32, l: u32) -> u32 {
-        if message == WM_PAINT {
+        if message == WM_PAINT || message == WM_NCCREATE {
             quietly(|| self.windows.def_window_proc(window, message, w, l))
         } else {
             script::answer(message)
@@ -221,16 +225,19 @@ impl Route for OnDesk<'_> {
     }
 
     fn create_window(&self, class: &CStr, title: &CStr, style: u32, place: [i32; 4]) -> u32 {
-        self.windows.create_window(&Create {
-            ex_style: 0,
-            class: class.to_bytes(),
-            title: title.to_bytes(),
-            style,
-            place,
-            parent: 0,
-            menu: 0,
-            param: 0,
-        })
+        self.windows.create_window(
+            &Create {
+                ex_style: 0,
+                class: class.to_bytes(),
+                title: title.to_bytes(),
+                style,
+                place,
+                parent: 0,
+                menu: 0,
+                param: 0,
+            },
+            |_, message| self.procedure(message.window, message.message, message.w, message.l),
+        )
     }
 
     fn destroy_window(&self, window: u32) {

@@ -529,16 +529,19 @@ fn get_focus_answers_the_window_the_desk_gave_the_focus() {
     let front = Front::new(&ROW, &desk);
     let windows = WindowFront::new(&WINDOW_ROW, &desk);
     let shown = |width, height| {
-        windows.create_window(&Create {
-            ex_style: 0,
-            class: b"Test",
-            title: b"Test",
-            style: 0x9000_0000,
-            place: [0, 0, width, height],
-            parent: 0,
-            menu: 0,
-            param: 0,
-        })
+        windows.create_window(
+            &Create {
+                ex_style: 0,
+                class: b"Test",
+                title: b"Test",
+                style: 0x9000_0000,
+                place: [0, 0, width, height],
+                parent: 0,
+                menu: 0,
+                param: 0,
+            },
+            |_, _| 1,
+        )
     };
     let mut answers = Vec::new();
     let lines = debug_lines(|| {

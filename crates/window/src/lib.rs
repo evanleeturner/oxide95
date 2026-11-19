@@ -43,9 +43,21 @@
 //!
 //! The walls, named: the stand-in draws no frame, yet a window's client
 //! origin stands past the frame and caption its style names, by the row's
-//! metrics, a menu's bar not counted as a window keeps no menu; no message
-//! is sent while a window is made,
-//! placed or destroyed, the program reading none back; z-order and the
+//! metrics, a menu's bar not counted as a window keeps no menu;
+//! `CreateWindowExA` sends the messages Wine's USER32 was measured sending a
+//! shown top-level popup, in that order but flat: the two Wine sends from
+//! inside `DefWindowProcA(WM_ACTIVATE)`, `WM_IME_SETCONTEXT` and
+//! `WM_SETFOCUS`, come after it returns, the order of calls the same and
+//! their nesting not; a structure's `l` (`WM_NCCREATE`'s, `WM_NCCALCSIZE`'s,
+//! `WM_CREATE`'s, the two `WINDOWPOS` ones) is 0, no 32-bit number naming a
+//! 64-bit host's structure, and `WM_ERASEBKGND`'s `w` is 0, the desk keeping
+//! no device context; no `WM_GETMINMAXINFO` is sent, and a child shown as it
+//! is made gets the popup's order less its icon and focus messages, both
+//! unmeasured; a window made while another holds the focus gets no
+//! `WM_ACTIVATEAPP`, and the other no message; a refused window is undone
+//! with no `WM_DESTROY`; no line is written for a sent message, the
+//! procedure's own lines showing it; no message is sent while a window is
+//! placed, shown later or destroyed; z-order and the
 //! owner chain are not kept; the key-to-character map is `window-input`'s,
 //! handed to `TranslateMessage` by [`Screen::character`], so a
 //! back with none posts no character; a key message's scan code is
@@ -56,7 +68,8 @@
 //! a shown window's `WM_PAINT` waits on every peek until
 //! [`desk::Desk::mark_painted`] ends it, as the drawing crate's paint calls and
 //! `DefWindowProcA` do; meanwhile `GetUpdateRect` answers its whole client
-//! area, the desk keeping no smaller region and sending no `WM_ERASEBKGND`.
+//! area, the desk keeping no smaller region and sending no `WM_ERASEBKGND`
+//! for it.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.

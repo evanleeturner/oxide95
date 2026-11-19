@@ -59,24 +59,10 @@ const PROCEDURE: u32 = 0x0040_1000;
 /// program's address to `oxide-logline`'s fence.
 const WS_VISIBLE: u32 = 1 << 28;
 
-/// A shown popup of the test class, 640 by 480, its handle.
-fn window(front: &Front<'_, Page>) -> u32 {
-    assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
-    front.create_window(&Create {
-        ex_style: 0,
-        class: b"Test",
-        title: b"Test",
-        style: 0x9000_0000,
-        place: [0, 0, 0x280, 0x1e0],
-        parent: 0,
-        menu: 0,
-        param: 0,
-    })
-}
-
-/// One more window of the test class, as `style` and `place` say, its handle.
-fn made(front: &Front<'_, Page>, style: u32, place: [i32; 4]) -> u32 {
-    front.create_window(&Create {
+/// What `CreateWindowExA` is given for a window of the test class, as
+/// `style` and `place` say.
+const fn given(style: u32, place: [i32; 4]) -> Create<'static> {
+    Create {
         ex_style: 0,
         class: b"Test",
         title: b"Test",
@@ -85,7 +71,172 @@ fn made(front: &Front<'_, Page>, style: u32, place: [i32; 4]) -> u32 {
         parent: 0,
         menu: 0,
         param: 0,
-    })
+    }
+}
+
+/// A procedure taking every message it is sent, answering 1: neither
+/// `WM_NCCREATE`'s refusal, 0, nor `WM_CREATE`'s, -1.
+fn taken(_: u32, _: &Message) -> u32 {
+    1
+}
+
+/// A shown popup of the test class, 640 by 480, its handle.
+fn window(front: &Front<'_, Page>) -> u32 {
+    assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
+    front.create_window(&given(0x9000_0000, [0, 0, 0x280, 0x1e0]), taken)
+}
+
+/// One more window of the test class, as `style` and `place` say, its handle.
+fn made(front: &Front<'_, Page>, style: u32, place: [i32; 4]) -> u32 {
+    front.create_window(&given(style, place), taken)
+}
+
+/// A shown popup made first is sent, by its class's procedure, the 18
+/// messages Wine's USER32 was measured sending one as `CreateWindowExA`
+/// makes it, in that order: its client size in `WM_SIZE`, its corner in
+/// `WM_MOVE`, and `WM_ACTIVATEAPP`, no window holding the focus before it.
+#[test]
+fn a_shown_popup_is_sent_the_measured_messages_in_order() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
+    let mut sent = Vec::new();
+    let shown = front.create_window(
+        &given(0x9000_0000, [0, 0, 0x280, 0x1e0]),
+        |procedure, message| {
+            sent.push((
+                procedure,
+                message.window,
+                message.message,
+                message.w,
+                message.l,
+            ));
+            1
+        },
+    );
+    assert_ne!(shown, 0);
+    let expected: Vec<_> = [
+        (0x81, 0, 0),
+        (0x83, 0, 0),
+        (0x1, 0, 0),
+        (0x5, 0, 0x01e0_0280),
+        (0x3, 0, 0),
+        (0x18, 1, 0),
+        (0x46, 0, 0),
+        (0x7f, 1, 0),
+        (0x7f, 0, 0),
+        (0x30f, 0, 0),
+        (0x1c, 1, 0),
+        (0x86, 1, 0),
+        (0x6, 1, 0),
+        (0x281, 1, 0xc000_000f),
+        (0x7, 0, 0),
+        (0x85, 1, 0),
+        (0x14, 0, 0),
+        (0x47, 0, 0),
+    ]
+    .into_iter()
+    .map(|(message, w, l)| (PROCEDURE, shown, message, w, l))
+    .collect();
+    assert_eq!(sent, expected);
+}
+
+/// A hidden window is sent the first 5 alone, its client size and origin
+/// in `WM_SIZE` and `WM_MOVE`; a shown popup made while another holds the
+/// focus is sent no `WM_ACTIVATEAPP`, its `WM_ACTIVATE` and `WM_SETFOCUS`
+/// naming the holder, and takes the focus.
+#[test]
+fn a_hidden_window_and_a_second_shown_one_are_sent_their_own() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let first = window(&front);
+    let mut sent = Vec::new();
+    let hidden = front.create_window(
+        &given(0x8000_0000, [0x20, 0x10, 0x100, 0x80]),
+        |_, message| {
+            sent.push((message.message, message.w, message.l));
+            1
+        },
+    );
+    assert_ne!(hidden, 0);
+    let made = [
+        (0x81, 0, 0),
+        (0x83, 0, 0),
+        (0x1, 0, 0),
+        (0x5, 0, 0x0080_0100),
+        (0x3, 0, 0x0010_0020),
+    ];
+    assert_eq!(sent, made);
+    let mut sent = Vec::new();
+    let second = front.create_window(&given(0x9000_0000, [0, 0, 0x140, 0xf0]), |_, message| {
+        sent.push((message.message, message.w, message.l));
+        1
+    });
+    assert_ne!(second, 0);
+    let shown = [
+        (0x81, 0, 0),
+        (0x83, 0, 0),
+        (0x1, 0, 0),
+        (0x5, 0, 0x00f0_0140),
+        (0x3, 0, 0),
+        (0x18, 1, 0),
+        (0x46, 0, 0),
+        (0x7f, 1, 0),
+        (0x7f, 0, 0),
+        (0x30f, 0, 0),
+        (0x86, 1, 0),
+        (0x6, 1, first),
+        (0x281, 1, 0xc000_000f),
+        (0x7, first, 0),
+        (0x85, 1, 0),
+        (0x14, 0, 0),
+        (0x47, 0, 0),
+    ];
+    assert_eq!(sent, shown);
+    assert_eq!(front.set_focus(second), second);
+}
+
+/// A procedure answering 0 to `WM_NCCREATE` is sent nothing more, one
+/// answering -1 to `WM_CREATE` nothing past it, and one destroying its
+/// window at `WM_SIZE` no `WM_MOVE`: each window undone, the answer 0,
+/// `FindWindowA` finding none. One answering by `DefWindowProcA` is made,
+/// as it answers 1 to `WM_NCCREATE` and to `WM_ERASEBKGND`.
+#[test]
+fn a_refused_window_is_undone() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    assert_eq!(front.register_class(0, PROCEDURE, 0, 0, b"Test"), 0xc000);
+    let popup = given(0x9000_0000, [0, 0, 8, 8]);
+    let mut sent = Vec::new();
+    let refused = front.create_window(&popup, |_, message| {
+        sent.push(message.message);
+        0
+    });
+    assert_eq!((refused, sent), (0, vec![0x81]));
+    let mut sent = Vec::new();
+    let refused = front.create_window(&popup, |_, message| {
+        sent.push(message.message);
+        if message.message == 0x1 { u32::MAX } else { 1 }
+    });
+    assert_eq!((refused, sent), (0, vec![0x81, 0x83, 0x1]));
+    let mut sent = Vec::new();
+    let destroyed = front.create_window(&popup, |_, message| {
+        sent.push(message.message);
+        if message.message == 0x5 {
+            front.destroy_window(message.window)
+        } else {
+            1
+        }
+    });
+    assert_eq!((destroyed, sent), (0, vec![0x81, 0x83, 0x1, 0x5]));
+    assert_eq!(front.find_window(Some(&b"Test"[..]), None), 0);
+    let kept = front.create_window(&popup, |_, message| {
+        front.def_window_proc(message.window, message.message, message.w, message.l)
+    });
+    assert_ne!(kept, 0);
+    assert_eq!(front.find_window(Some(&b"Test"[..]), None), kept);
+    assert_eq!(front.def_window_proc(kept, 0x81, 0, 0), 1);
+    assert_eq!(front.def_window_proc(kept, 0x14, 0, 0), 1);
 }
 
 /// `FindWindowA` with 2 windows of one class answers the newest, and the
