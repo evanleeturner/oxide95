@@ -24,7 +24,9 @@
 //! Each call writes one `imp.call` line, `c` the method as `INTERFACE::NAME`; a
 //! palette's entries follow on `draw.table` lines.
 //!
-//! The walls, named: one object a [`surfaces::Surfaces`]; every surface is 8 bits;
+//! The walls, named: one object a [`surfaces::Surfaces`]; every surface is the
+//! screen's depth when made, 8 bits or 16 (5-6-5), and a copying blit is 8 bits
+//! alone;
 //! a mode no row lists is refused; `Lock` serves the whole surface alone; a write
 //! through a primary's `Lock` shows at the next present; `IsLost` always answers
 //! 0, nothing here being lost; a colour key and a blit effect are refused; an

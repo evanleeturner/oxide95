@@ -73,6 +73,7 @@ fn bands() -> Shown {
         width: WIDTH,
         height: HEIGHT,
         pitch: WIDTH,
+        bits: 8,
         pixels: row.repeat(HEIGHT as usize),
         palette,
     }

@@ -58,6 +58,7 @@ fn picture(width: u32, height: u32) -> Shown {
         width,
         height,
         pitch,
+        bits: 8,
         pixels,
         palette,
     }

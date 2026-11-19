@@ -25,7 +25,7 @@ use crate::test_log::debug_lines;
 static ROW: Row = Row {
     file: "test",
     levels: &[0x51, 8],
-    modes: &[(320, 200, 8), (64, 32, 8)],
+    modes: &[(320, 200, 8), (64, 32, 8), (64, 32, 16)],
     refused: DDERR_INVALIDMODE,
     chain: 2,
     palette_flags: 0x44,
@@ -777,4 +777,34 @@ fn a_row_names_its_own_refusal() {
     let surfaces = Surfaces::new(&NO_MODES, easel, desk);
     assert_eq!(surfaces.set_display_mode(320, 200, 8), DDERR_UNSUPPORTED);
     assert_eq!(easel.shown().width, 64, "a refused mode leaves the screen");
+}
+
+/// A 16-bit mode: the screen and the surfaces made after it are 16 bits, the
+/// pitch twice the width, the format 5-6-5 with no palette; a colour fill
+/// writes the colour's low word; a copy between 16-bit surfaces is refused.
+#[test]
+fn a_16_bit_mode_makes_16_bit_surfaces() {
+    use crate::sdk::{DDBLT_COLORFILL, DDPF_RGB, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS};
+    use crate::sdk::{DDERR_UNSUPPORTED, DESC_FORMAT_GREEN, DESC_FORMAT_RED};
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    assert_eq!(surfaces.set_display_mode(64, 32, 16), DD_OK);
+    assert_eq!(parts.easel.shown().bits, 16);
+    let (primary, back) = chain(surfaces);
+    let mut desc = [0; DESC_WORDS];
+    desc[DESC_SIZE] = DESC_BYTES;
+    assert_eq!(surfaces.get_surface_desc(back, &mut desc), DD_OK);
+    assert_eq!((desc[DESC_PITCH], desc[DESC_FORMAT_BITS]), (128, 16));
+    assert_eq!(desc[DESC_FORMAT_FLAGS], DDPF_RGB);
+    let masks = [DESC_FORMAT_RED, DESC_FORMAT_GREEN, DESC_FORMAT_BLUE].map(|at| desc[at]);
+    assert_eq!(masks, [0xf800, 0x07e0, 0x001f]);
+    let filled = surfaces.blt(primary, None, (0, None), DDBLT_COLORFILL, 0x1234_07e0);
+    assert_eq!(filled, DD_OK);
+    assert_eq!(parts.easel.shown().pixels[..4], [0xe0, 0x07, 0xe0, 0x07]);
+    let fast = surfaces.blt_fast((primary, 0, 0), back, None, 0);
+    assert_eq!(fast, DDERR_UNSUPPORTED);
+    assert_eq!(
+        surfaces.blt(primary, None, (back, None), 0, 0),
+        DDERR_UNSUPPORTED
+    );
 }

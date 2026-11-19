@@ -63,6 +63,15 @@ pub const DESC_SURFACE: usize = 9;
 pub const DESC_FORMAT_SIZE: usize = 18;
 pub const DESC_FORMAT_FLAGS: usize = 19;
 pub const DESC_FORMAT_BITS: usize = 21;
+/// The `DDPIXELFORMAT`'s red, green and blue masks.
+pub const DESC_FORMAT_RED: usize = 22;
+pub const DESC_FORMAT_GREEN: usize = 23;
+pub const DESC_FORMAT_BLUE: usize = 24;
+/// A 16-bit surface's masks, 5-6-5: the layout a 16-bit display mode
+/// commonly answers; no judge row has measured Wine's.
+pub const RED_565: u32 = 0xf800;
+pub const GREEN_565: u32 = 0x07e0;
+pub const BLUE_565: u32 = 0x001f;
 /// `ddsCaps.dwCaps`, byte offset `0x68`.
 pub const DESC_CAPS: usize = 26;
 /// `sizeof(DDPIXELFORMAT)`.

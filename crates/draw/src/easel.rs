@@ -96,14 +96,18 @@ impl Palette {
     }
 }
 
-/// A picture's pixels: 8 bits each, `pitch` bytes a row, the rows in memory
-/// top first unless `bottom_up`.
+/// A picture's pixels: `bits` each, `pitch` bytes a row, the rows in memory
+/// top first unless `bottom_up`. An 8-bit pixel is a palette's index; a
+/// 16-bit pixel is a word, low byte first, its colour 5-6-5 red, green,
+/// blue. GDI draws on 8-bit pictures alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Buffer {
     pub width: u32,
     pub height: u32,
     pub pitch: u32,
     pub bottom_up: bool,
+    /// 8 or 16.
+    pub bits: u32,
     pub pixels: Vec<u8>,
     /// Its own colours, a DIB section's; `None` reads through the palette
     /// last realized.
@@ -115,7 +119,17 @@ impl Buffer {
     /// `MOST_BYTES`.
     #[must_use]
     pub fn sized(width: u32, height: u32, bottom_up: bool) -> Option<Self> {
-        let pitch = (u64::from(width) + 3) & !3;
+        Self::sized_bits(width, height, bottom_up, 8)
+    }
+
+    /// [`Self::sized`] at `bits` a pixel, all 0; `None` past `MOST_BYTES` or
+    /// for a depth but 8 or 16.
+    #[must_use]
+    pub fn sized_bits(width: u32, height: u32, bottom_up: bool, bits: u32) -> Option<Self> {
+        if bits != 8 && bits != 16 {
+            return None;
+        }
+        let pitch = (u64::from(width) * u64::from(bits / 8) + 3) & !3;
         let bytes = pitch * u64::from(height);
         if bytes > MOST_BYTES {
             return None;
@@ -125,6 +139,7 @@ impl Buffer {
             height,
             pitch: u32::try_from(pitch).ok()?,
             bottom_up,
+            bits,
             pixels: vec![0; usize::try_from(bytes).ok()?],
             table: None,
         })
@@ -138,6 +153,7 @@ impl Buffer {
             height: 0,
             pitch: 0,
             bottom_up,
+            bits: 8,
             pixels: Vec::new(),
             table: None,
         })
@@ -220,8 +236,19 @@ pub struct Shown {
     pub width: u32,
     pub height: u32,
     pub pitch: u32,
+    /// 8, each pixel an index through `palette`; or 16, each a 5-6-5 word.
+    pub bits: u32,
     pub pixels: Vec<u8>,
     pub palette: Palette,
+}
+
+/// A 5-6-5 word as `0RGB`, each part widened by its own top bits, so 0 is
+/// black and `0xffff` white.
+fn five_six_five(word: u16) -> u32 {
+    let word = u32::from(word);
+    let widen = |part: u32, size: u32| (part << (8 - size)) | (part >> (2 * size - 8));
+    let (red, green, blue) = (word >> 11, (word >> 5) & 0x3f, word & 0x1f);
+    (widen(red, 5) << 16) | (widen(green, 6) << 8) | widen(blue, 5)
 }
 
 /// How a back fills a surface sized other than the picture.
@@ -248,6 +275,15 @@ pub struct Painted {
 }
 
 impl Shown {
+    /// The pixel at `x` of `row` as `0RGB`, by the picture's depth.
+    fn zero_rgb_at(&self, row: &[u8], x: usize) -> u32 {
+        if self.bits == 16 {
+            five_six_five(u16::from_le_bytes([row[2 * x], row[2 * x + 1]]))
+        } else {
+            self.palette.zero_rgb(row[x])
+        }
+    }
+
     /// The picture as `0RGB` into rows `width` words wide, what fits from the
     /// top left corner, the rest of `into` 0: a window sized other than the
     /// picture, never scaled and never sheared.
@@ -255,8 +291,8 @@ impl Shown {
         into.fill(0);
         let rows = self.pixels.chunks_exact(self.pitch.max(1) as usize);
         for (slots, row) in into.chunks_exact_mut(width.max(1) as usize).zip(rows) {
-            for (slot, index) in slots.iter_mut().zip(&row[..self.width as usize]) {
-                *slot = self.palette.zero_rgb(*index);
+            for (x, slot) in slots.iter_mut().take(self.width as usize).enumerate() {
+                *slot = self.zero_rgb_at(row, x);
             }
         }
     }
@@ -289,11 +325,8 @@ impl Shown {
             let (picture, right) = picture.split_at_mut(drawn);
             strip.fill(0);
             right.fill(0);
-            for (slots, index) in picture
-                .chunks_exact_mut(factor)
-                .zip(&row[..self.width as usize])
-            {
-                slots.fill(self.palette.zero_rgb(*index));
+            for (x, slots) in picture.chunks_exact_mut(factor).enumerate() {
+                slots.fill(self.zero_rgb_at(row, x));
             }
             for copy in copies.chunks_exact_mut(line) {
                 copy.copy_from_slice(first);
@@ -358,7 +391,7 @@ impl Shown {
             .flat_map(|row| core::iter::repeat_n(row, step));
         for (slots, row) in into.chunks_exact_mut(line.max(1)).zip(scaled_rows) {
             for (x, slot) in slots[..drawn].iter_mut().enumerate() {
-                *slot = self.palette.zero_rgb(row[x / step]);
+                *slot = self.zero_rgb_at(row, x / step);
             }
         }
         let fit = Fit { factor, x: 0, y: 0 };
@@ -373,9 +406,11 @@ impl Shown {
     /// a smaller `into` takes what fits, a larger keeps its rest.
     pub fn to_rgba(&self, into: &mut [u8]) {
         let rows = self.pixels.chunks_exact(self.pitch.max(1) as usize);
-        let indexes = rows.flat_map(|row| &row[..self.width as usize]);
-        for (slot, index) in into.chunks_exact_mut(4).zip(indexes) {
-            slot.copy_from_slice(&self.palette.rgba(*index));
+        let words =
+            rows.flat_map(|row| (0..self.width as usize).map(move |x| self.zero_rgb_at(row, x)));
+        for (slot, word) in into.chunks_exact_mut(4).zip(words) {
+            let [blue, green, red, _] = word.to_le_bytes();
+            slot.copy_from_slice(&[red, green, blue, 0xff]);
         }
     }
 }
@@ -585,7 +620,13 @@ impl<B: Back> Easel<B> {
     /// leaves it; `false`, the screen as it was, past `MOST_BYTES`. Presents
     /// nothing, and contexts on the screen draw on the new one.
     pub fn resize_screen(&self, width: u32, height: u32) -> bool {
-        let Some(screen) = Buffer::sized(width, height, false) else {
+        self.resize_screen_bits(width, height, 8)
+    }
+
+    /// [`Self::resize_screen`] at `bits` a pixel, 8 or 16; `false`, the
+    /// screen as it was, for any other depth.
+    pub fn resize_screen_bits(&self, width: u32, height: u32, bits: u32) -> bool {
+        let Some(screen) = Buffer::sized_bits(width, height, false, bits) else {
             return false;
         };
         self.state.borrow_mut().screen = screen;
@@ -601,8 +642,19 @@ impl<B: Back> Easel<B> {
             return false;
         };
         let screen = &mut state.screen;
-        let same = (buffer.width, buffer.height, buffer.pitch, buffer.bottom_up)
-            == (screen.width, screen.height, screen.pitch, screen.bottom_up);
+        let same = (
+            buffer.width,
+            buffer.height,
+            buffer.pitch,
+            buffer.bottom_up,
+            buffer.bits,
+        ) == (
+            screen.width,
+            screen.height,
+            screen.pitch,
+            screen.bottom_up,
+            screen.bits,
+        );
         if same {
             core::mem::swap(&mut buffer.pixels, &mut screen.pixels);
         }
@@ -631,6 +683,7 @@ impl<B: Back> Easel<B> {
             width: state.screen.width,
             height: state.screen.height,
             pitch: state.screen.pitch,
+            bits: state.screen.bits,
             pixels: state.screen.pixels.clone(),
             palette: state.colors.clone(),
         }
@@ -844,6 +897,7 @@ impl<B: Back> Easel<B> {
             let state = self.state.borrow();
             let buffer = state.pixels(source)?;
             let onto = state.pixels(target)?;
+            (buffer.bits == 8 && onto.bits == 8).then_some(())?;
             let size = (onto.width, onto.height);
             (scaled(buffer, from, to, size), buffer.table.clone())
         };
@@ -866,6 +920,7 @@ impl<B: Back> Easel<B> {
         let size = {
             let state = self.state.borrow();
             let onto = state.pixels(target)?;
+            (onto.bits == 8).then_some(())?;
             (onto.width, onto.height)
         };
         self.land(target, to, &scaled(&source, from, to, size), None)

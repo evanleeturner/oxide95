@@ -89,6 +89,7 @@ fn patterned() -> Shown {
         width: WIDTH,
         height: HEIGHT,
         pitch: WIDTH,
+        bits: 8,
         pixels,
         palette,
     }

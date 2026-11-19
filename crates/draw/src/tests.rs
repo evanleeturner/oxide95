@@ -372,6 +372,7 @@ fn one_pixel(index: u8, palette: Palette) -> Shown {
         width: 1,
         height: 1,
         pitch: 4,
+        bits: 8,
         pixels: vec![index, 0, 0, 0],
         palette,
     }
@@ -412,6 +413,7 @@ fn two_by_two() -> Shown {
         width: 2,
         height: 2,
         pitch: 3,
+        bits: 8,
         pixels: vec![1, 2, 9, 3, 4, 9],
         palette,
     }
@@ -466,6 +468,7 @@ fn patterned(width: u32, height: u32) -> Shown {
         width,
         height,
         pitch,
+        bits: 8,
         pixels,
         palette,
     }
@@ -816,4 +819,63 @@ fn the_pointers_fit_is_the_pictures_on_every_size_drawn() {
             "{picture:?} on {surface:?}"
         );
     }
+}
+
+/// A 16-bit screen: each pixel a word, the pitch twice the width, read 5-6-5
+/// by every conversion, the palette never read.
+#[test]
+fn a_16_bit_screen_reads_its_words_as_five_six_five() {
+    let (easel, _) = rig();
+    assert!(easel.resize_screen_bits(3, 2, 16));
+    easel.with_screen(|screen| {
+        assert_eq!((screen.bits, screen.pitch), (16, 8));
+        let words = [
+            (0, 0xf800_u16),
+            (2, 0x07e0),
+            (4, 0x001f),
+            (8, 0xffff),
+            (12, 0x8410),
+        ];
+        for (at, word) in words {
+            screen.pixels[at..at + 2].copy_from_slice(&word.to_le_bytes());
+        }
+    });
+    let shown = easel.shown();
+    assert_eq!(shown.bits, 16);
+    let (red, green, blue) = (0x00ff_0000, 0x0000_ff00, 0x0000_00ff);
+    let mut words = [7; 6];
+    shown.to_zero_rgb(&mut words, 3);
+    assert_eq!(words, [red, green, blue, 0x00ff_ffff, 0, 0x0084_8284]);
+    let mut bytes = [0; 24];
+    shown.to_rgba(&mut bytes);
+    assert_eq!(bytes[..4], [0xff, 0, 0, 0xff]);
+    assert_eq!(bytes[20..], [0x84, 0x82, 0x84, 0xff]);
+    let mut cornered = Vec::new();
+    shown.to_zero_rgb_cornered(&mut cornered, (6, 4), 2);
+    assert_eq!(cornered[..6], [red, red, green, green, blue, blue]);
+    let mut scaled = [0; 24];
+    assert!(
+        shown
+            .to_zero_rgb_scaled(&mut scaled, 6, Scale::Whole)
+            .is_some()
+    );
+    assert_eq!(scaled[..], cornered[..]);
+}
+
+/// A depth but 8 or 16 is refused, the screen as it was; GDI's blit onto a
+/// 16-bit screen lands nothing and answers `None`.
+#[test]
+fn a_depth_but_8_or_16_is_refused_and_gdi_blits_8_bits_alone() {
+    let (easel, _) = rig();
+    assert!(!easel.resize_screen_bits(4, 2, 24));
+    assert_eq!(easel.shown().bits, 8);
+    assert!(easel.resize_screen_bits(4, 2, 16));
+    let bitmap = easel.create_bitmap(easel::Buffer::new(4, 2, false));
+    let from = easel.memory_context();
+    let _ = easel.select(from, bitmap);
+    let whole = Area::new(0, 0, 4, 2);
+    assert_eq!(
+        easel.blit(easel.window_context(0), whole, from, whole),
+        None
+    );
 }
