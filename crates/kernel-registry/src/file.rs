@@ -114,4 +114,13 @@ impl Settings for SettingsFile {
     fn close(&self, handle: u32) -> bool {
         self.tree.borrow_mut().close(handle)
     }
+
+    fn read_text(&self, handle: u32, name: &[u8], into: &mut [u8]) -> Option<usize> {
+        self.tree.borrow().read_text(handle, name, into)
+    }
+
+    fn write_text(&self, handle: u32, name: &[u8], text: &[u8]) -> bool {
+        let kept = self.tree.borrow_mut().write_text(handle, name, text);
+        kept && self.saved()
+    }
 }

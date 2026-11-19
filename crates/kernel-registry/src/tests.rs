@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The fronts on a row of no game, through both portable backs: a value
-//! set reads back after the store is closed and reopened, the first values,
-//! the shapes a query is handed, and the refusals, each a logged line. The
+//! set, or a string the back keeps, reads back after the store is closed
+//! and reopened, the first values, the shapes a query is handed, and the
+//! refusals, each a logged line. The
 //! file back writes only in a folder the test makes under the temporary
 //! folder, never the box's own settings folder. The census rows from real
 //! runs replay in each game's rows crate.
@@ -328,12 +329,218 @@ fn a_save_that_fails_answers_1013_and_the_value_stays_held() {
 fn a_file_not_in_the_settings_form_is_refused() {
     let folder = Folder::new("malformed");
     fs::create_dir_all(&folder.0).expect("the folder is made");
-    fs::write(folder.0.join("settings.txt"), b"Key\tName\tsz:words\n")
-        .expect("the file is written");
+    fs::write(
+        folder.0.join("settings.txt"),
+        b"Key\tName\tqword:0000000000000001\n",
+    )
+    .expect("the file is written");
     assert_eq!(
         SettingsFile::in_folder(&folder.0, &ROW)
             .err()
             .map(|error| error.kind()),
         Some(io::ErrorKind::InvalidData)
     );
+}
+
+/// Keeps `Path` as a string under a key made under the row's, through the
+/// back.
+fn keep_path<S: Settings>(settings: S) {
+    let front = Front::new(&ROW, &settings);
+    let (key, _) = front
+        .create_key(ROOT, b"Software\\Maker\\Program\\Paths", 0, 0xf_003f)
+        .expect("the key is made");
+    assert!(settings.write_text(key, b"Path", b"C:\\Program, Files"));
+    assert_eq!(front.close_key(key), 0);
+}
+
+/// The string `name` under `path`, its NUL dropped, or the refusal's code.
+fn text_value<S: Settings>(settings: S, path: &[u8], name: &[u8]) -> Result<Vec<u8>, u32> {
+    let front = Front::new(&ROW, settings);
+    let key = front.open_key(ROOT, path, 0, 1)?;
+    let mut data = [0xa5; 64];
+    let queried = front.query_value(key, name, 0, Some(64), Some(&mut data));
+    assert_eq!(front.close_key(key), 0);
+    if queried.code == 0 {
+        let (kind, size) = queried
+            .wrote
+            .expect("a found value writes its type and size");
+        assert_eq!(kind, TEXT);
+        let length = usize::try_from(size).expect("a size fits") - 1;
+        assert_eq!(data[length], 0, "the string ends in its NUL");
+        Ok(data[..length].to_vec())
+    } else {
+        Err(queried.code)
+    }
+}
+
+#[test]
+fn a_string_the_back_keeps_reads_back_after_a_reopen_on_the_page() {
+    keep(b"");
+    keep_path(page(b""));
+    let text = saved();
+    assert_eq!(
+        text,
+        b"Software\\Maker\\Program\tFirst\tdword:00000001\n\
+          Software\\Maker\\Program\\Paths\tPath\tsz:C:\\Program, Files\n"
+    );
+    assert_eq!(
+        text_value(page(&text), b"software\\maker\\program\\paths", b"PATH"),
+        Ok(b"C:\\Program, Files".to_vec()),
+        "paths and names compare without case"
+    );
+}
+
+#[test]
+fn a_string_the_back_keeps_reads_back_after_a_reopen_on_the_file() {
+    let folder = Folder::new("text");
+    keep_path(SettingsFile::in_folder(&folder.0, &ROW).expect("an empty folder opens"));
+    let reopened = SettingsFile::in_folder(&folder.0, &ROW).expect("the saved file opens");
+    assert_eq!(
+        text_value(&reopened, b"Software\\Maker\\Program\\Paths", b"Path"),
+        Ok(b"C:\\Program, Files".to_vec())
+    );
+}
+
+#[test]
+fn a_string_query_answers_each_shape_it_is_handed() {
+    let page = page(
+        b"Software\\Maker\\Program\tPath\tsz:C:\\Game\nSoftware\\Maker\\Program\tEmpty\tsz:\n",
+    );
+    let front = Front::new(&ROW, &page);
+    let key = front
+        .open_key(ROOT, ROW.key, 0, 1)
+        .expect("the row's key opens");
+    let mut exact = [0xa5; 8];
+    let mut short = [0xa5; 8];
+    let mut small = [0xa5; 4];
+    let mut empty = [0xa5; 1];
+    let lines = debug_lines(|| {
+        assert_eq!(
+            front.query_value(key, b"Path", 0, Some(0), None),
+            Queried {
+                code: 0,
+                wrote: Some((TEXT, 8))
+            },
+            "no buffer: the size with its NUL"
+        );
+        assert_eq!(
+            front.query_value(key, b"Path", 0, Some(8), Some(&mut exact)),
+            Queried {
+                code: 0,
+                wrote: Some((TEXT, 8))
+            }
+        );
+        assert_eq!(
+            front.query_value(key, b"Path", 0, Some(7), Some(&mut short)),
+            Queried {
+                code: 234,
+                wrote: Some((TEXT, 8))
+            },
+            "room for the bytes and none for the NUL"
+        );
+        assert_eq!(
+            front
+                .query_value(key, b"Path", 0, Some(64), Some(&mut small))
+                .code,
+            234,
+            "a size past the buffer handed counts the buffer's room"
+        );
+        assert_eq!(
+            front.query_value(key, b"Empty", 0, Some(1), Some(&mut empty)),
+            Queried {
+                code: 0,
+                wrote: Some((TEXT, 1))
+            }
+        );
+    });
+    assert_eq!(&exact, b"C:\\Game\0");
+    assert_eq!(short, [0xa5; 8], "a short buffer is not written");
+    assert_eq!(small, [0xa5; 4], "a short buffer is not written");
+    assert_eq!(empty, [0]);
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=query a=100,0,0 s=Path o=1,8 v=0 by=kernel-registry",
+            "imp.call c=query a=100,0,8 s=Path o=1,8,C:\\Game v=0 by=kernel-registry",
+            "imp.call c=query a=100,0,7 s=Path o=1,8 v=ea by=kernel-registry",
+            "imp.call c=query a=100,0,40 s=Path o=1,8 v=ea by=kernel-registry",
+            "imp.call c=query a=100,0,1 s=Empty o=1,1, v=0 by=kernel-registry",
+        ]
+    );
+}
+
+#[test]
+fn a_string_and_a_set_each_replace_the_other_of_its_name() {
+    let page = page(b"");
+    let front = Front::new(&ROW, &page);
+    let key = front
+        .open_key(ROOT, ROW.key, 0, 1)
+        .expect("the row's key opens");
+    assert!(page.write_text(key, b"First", b"one"));
+    let mut data = [0xa5; 4];
+    assert_eq!(
+        front.query_value(key, b"First", 0, Some(4), Some(&mut data)),
+        Queried {
+            code: 0,
+            wrote: Some((TEXT, 4))
+        }
+    );
+    assert_eq!(&data, b"one\0");
+    assert_eq!(front.set_value(key, b"First", DWORD, &[9, 0, 0, 0]), 0);
+    assert_eq!(front.close_key(key), 0);
+    assert_eq!(value(&page, ROW.key, b"First"), Ok(9));
+}
+
+#[test]
+fn a_string_or_name_the_store_cannot_hold_is_refused() {
+    let page = page(b"");
+    let front = Front::new(&ROW, &page);
+    let key = front
+        .open_key(ROOT, ROW.key, 0, 1)
+        .expect("the row's key opens");
+    assert!(!page.write_text(key, b"Path", b"two\tparts"));
+    assert!(!page.write_text(key, b"Two\nLines", b"text"));
+    assert!(
+        !page.write_text(0x8000_0002, b"Path", b"text"),
+        "a root is no held key"
+    );
+    assert_eq!(text_value(&page, ROW.key, b"Path"), Err(2));
+}
+
+/// A back that keeps no strings: the page's five calls alone, the two
+/// string calls left to the seam's defaults.
+struct NoStrings(Page);
+
+impl Settings for NoStrings {
+    fn open(&self, within: Option<u32>, path: &[u8], create: bool) -> Option<(u32, bool)> {
+        self.0.open(within, path, create)
+    }
+
+    fn holds(&self, handle: u32) -> bool {
+        self.0.holds(handle)
+    }
+
+    fn read(&self, handle: u32, name: &[u8]) -> Option<u32> {
+        self.0.read(handle, name)
+    }
+
+    fn write(&self, handle: u32, name: &[u8], value: u32) -> bool {
+        self.0.write(handle, name, value)
+    }
+
+    fn close(&self, handle: u32) -> bool {
+        self.0.close(handle)
+    }
+}
+
+#[test]
+fn a_back_that_keeps_no_strings_refuses_one_and_answers_2() {
+    let back = NoStrings(page(b"Software\\Maker\\Program\tPath\tsz:C:\\Game\n"));
+    let front = Front::new(&ROW, &back);
+    let key = front
+        .open_key(ROOT, ROW.key, 0, 1)
+        .expect("the row's key opens");
+    assert!(!back.write_text(key, b"Other", b"text"));
+    assert_eq!(front.close_key(key), 0);
+    assert_eq!(text_value(&back, ROW.key, b"Path"), Err(2));
 }

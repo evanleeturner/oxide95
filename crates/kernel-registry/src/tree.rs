@@ -6,8 +6,9 @@
 //! case, as Windows' do.
 //!
 //! The text form, one line a key or value: a key with no values its path
-//! alone; a value the key's path, a tab, its name, a tab, `dword:` and 8
-//! hex digits. A path or name with a tab or a line break cannot be held.
+//! alone; a value the key's path, a tab, its name, a tab, and either
+//! `dword:` and 8 hex digits or `sz:` and the string's bytes, no NUL. A
+//! path, name or string with a tab or a line break cannot be held.
 use crate::table::Row;
 use alloc::vec::Vec;
 
@@ -17,11 +18,19 @@ const FIRST_HANDLE: u32 = 0x100;
 /// The handles end before the roots begin.
 const PAST_HANDLES: u32 = 0x8000_0000;
 const DWORD_TAG: &[u8] = b"dword:";
+const TEXT_TAG: &[u8] = b"sz:";
 const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// A value as the tree keeps it: a `REG_DWORD`, or a `REG_SZ`'s bytes
+/// with no NUL.
+enum Stored {
+    Dword(u32),
+    Text(Vec<u8>),
+}
 
 struct Key {
     path: Vec<u8>,
-    values: Vec<(Vec<u8>, u32)>,
+    values: Vec<(Vec<u8>, Stored)>,
 }
 
 pub(crate) struct Tree {
@@ -47,13 +56,18 @@ fn hex(value: u32) -> [u8; 8] {
     digits
 }
 
-/// The value a text form's `dword:` field holds.
-fn dword(field: &[u8]) -> Option<u32> {
+/// The value a text form's `dword:` or `sz:` field holds.
+fn stored(field: &[u8]) -> Option<Stored> {
+    if let Some(text) = field.strip_prefix(TEXT_TAG) {
+        return Some(Stored::Text(text.to_vec()));
+    }
     let digits = field.strip_prefix(DWORD_TAG)?;
     if digits.len() != 8 || !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
-    u32::from_str_radix(core::str::from_utf8(digits).ok()?, 16).ok()
+    u32::from_str_radix(core::str::from_utf8(digits).ok()?, 16)
+        .ok()
+        .map(Stored::Dword)
 }
 
 /// `path` under `base`, a backslash between.
@@ -82,8 +96,9 @@ fn key_mut<'a>(keys: &'a mut Vec<Key>, path: &[u8]) -> &'a mut Key {
     &mut keys[at]
 }
 
-/// Keeps `value` as `name` under `key`, replacing a value of that name.
-fn set(key: &mut Key, name: &[u8], value: u32) {
+/// Keeps `value` as `name` under `key`, replacing a value of that name of
+/// either type.
+fn set(key: &mut Key, name: &[u8], value: Stored) {
     match key
         .values
         .iter_mut()
@@ -106,7 +121,7 @@ fn parse(saved: &[u8]) -> Option<Vec<Key>> {
         let key = key_mut(&mut keys, fields.next()?);
         match (fields.next(), fields.next(), fields.next()) {
             (None, _, _) => {}
-            (Some(name), Some(value), None) => set(key, name, dword(value)?),
+            (Some(name), Some(value), None) => set(key, name, stored(value)?),
             _ => return None,
         }
     }
@@ -123,7 +138,7 @@ impl Tree {
                 values: row
                     .first
                     .iter()
-                    .map(|(name, value)| (name.to_vec(), *value))
+                    .map(|(name, value)| (name.to_vec(), Stored::Dword(*value)))
                     .collect(),
             }]
         } else {
@@ -145,16 +160,16 @@ impl Tree {
                 text.push(b'\n');
             }
             for (name, value) in &key.values {
-                for field in [
-                    &key.path[..],
-                    b"\t",
-                    name,
-                    b"\t",
-                    DWORD_TAG,
-                    &hex(*value),
-                    b"\n",
-                ] {
-                    text.extend_from_slice(field);
+                let digits;
+                let (tag, field): (&[u8], &[u8]) = match value {
+                    Stored::Dword(value) => {
+                        digits = hex(*value);
+                        (DWORD_TAG, &digits)
+                    }
+                    Stored::Text(string) => (TEXT_TAG, string),
+                };
+                for each in [&key.path[..], b"\t", name, b"\t", tag, field, b"\n"] {
+                    text.extend_from_slice(each);
                 }
             }
         }
@@ -211,7 +226,8 @@ impl Tree {
         self.path(handle).is_some()
     }
 
-    pub(crate) fn read(&self, handle: u32, name: &[u8]) -> Option<u32> {
+    /// The value `name` under the key `handle`, of either type.
+    fn value(&self, handle: u32, name: &[u8]) -> Option<&Stored> {
         let path = self.path(handle)?;
         let key = self
             .keys
@@ -220,20 +236,54 @@ impl Tree {
         key.values
             .iter()
             .find(|(each, _)| each.eq_ignore_ascii_case(name))
-            .map(|(_, value)| *value)
+            .map(|(_, value)| value)
+    }
+
+    /// [`crate::Settings::read`]'s answer: a `REG_DWORD` alone.
+    pub(crate) fn read(&self, handle: u32, name: &[u8]) -> Option<u32> {
+        match self.value(handle, name)? {
+            Stored::Dword(value) => Some(*value),
+            Stored::Text(_) => None,
+        }
+    }
+
+    /// [`crate::Settings::read_text`]'s answer: a `REG_SZ` alone.
+    pub(crate) fn read_text(&self, handle: u32, name: &[u8], into: &mut [u8]) -> Option<usize> {
+        match self.value(handle, name)? {
+            Stored::Text(text) => {
+                let copied = text.len().min(into.len());
+                into[..copied].copy_from_slice(&text[..copied]);
+                Some(text.len())
+            }
+            Stored::Dword(_) => None,
+        }
     }
 
     /// Keeps `value` as `name` under the key `handle`; `false` for a name
-    /// the text form cannot hold or a handle not held.
-    pub(crate) fn write(&mut self, handle: u32, name: &[u8], value: u32) -> bool {
+    /// or string the text form cannot hold or a handle not held.
+    fn keep(&mut self, handle: u32, name: &[u8], value: Stored) -> bool {
         let Some(path) = self.path(handle).map(<[u8]>::to_vec) else {
             return false;
         };
-        if !holdable(name) {
+        let string_holdable = match &value {
+            Stored::Text(text) => holdable(text),
+            Stored::Dword(_) => true,
+        };
+        if !holdable(name) || !string_holdable {
             return false;
         }
         set(key_mut(&mut self.keys, &path), name, value);
         true
+    }
+
+    /// [`crate::Settings::write`]'s keep: a `REG_DWORD`.
+    pub(crate) fn write(&mut self, handle: u32, name: &[u8], value: u32) -> bool {
+        self.keep(handle, name, Stored::Dword(value))
+    }
+
+    /// [`crate::Settings::write_text`]'s keep: a `REG_SZ`, no NUL.
+    pub(crate) fn write_text(&mut self, handle: u32, name: &[u8], text: &[u8]) -> bool {
+        self.keep(handle, name, Stored::Text(text.to_vec()))
     }
 
     pub(crate) fn close(&mut self, handle: u32) -> bool {

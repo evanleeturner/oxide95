@@ -28,12 +28,13 @@ pub struct Errors {
     /// Windows' own answer for a query's reserved word not 0, or a buffer
     /// with no size. The rest is the stand-in's own limit, not Windows'
     /// answer: Windows stores every value type and keeps values at a root
-    /// and volatile keys; this store holds a `REG_DWORD` of 4 bytes under
-    /// a key alone, and refuses a set of any other type or size, a set at
-    /// a root, and options other than 0.
+    /// and volatile keys; this store holds a `REG_DWORD` of 4 bytes or a
+    /// `REG_SZ` under a key alone, a set keeps a `REG_DWORD` alone, and it
+    /// refuses a set of any other type or size, a set at a root, and
+    /// options other than 0.
     pub invalid_parameter: u32,
-    /// A query's buffer under the value's 4 bytes; the size it needs is
-    /// written.
+    /// A query's buffer under the value's size, a `REG_DWORD`'s 4 bytes or
+    /// a `REG_SZ`'s length and its NUL; the size it needs is written.
     pub more_data: u32,
     /// A key or value the back could not save, or a name the store cannot
     /// hold (a tab or a line break in it): the stand-in's own answer, where

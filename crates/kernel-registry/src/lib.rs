@@ -19,10 +19,12 @@
 //! `v` its answer. A registry call answers its error as its value and
 //! leaves no last error, so the line has no `e`.
 //!
-//! The walls, named: the store holds a `REG_DWORD` of 4 bytes under a key
-//! alone, the one root the row names, no volatile key, no class and no
-//! security; each other shape answers a logged refusal, the stand-in's
-//! own limit ([`table::Errors::invalid_parameter`]).
+//! The walls, named: the store holds a `REG_DWORD` of 4 bytes or a
+//! `REG_SZ` under a key alone, the one root the row names, no volatile
+//! key, no class and no security; a `REG_SZ` is kept by the back
+//! ([`Settings::write_text`]), and `RegSetValueExA` sets a `REG_DWORD`
+//! alone; each other shape answers a logged refusal, the stand-in's own
+//! limit ([`table::Errors::invalid_parameter`]).
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.
@@ -49,8 +51,10 @@ use table::Row;
 
 /// The predefined roots, `HKEY_CLASSES_ROOT` to `HKEY_DYN_DATA`.
 const ROOTS: core::ops::RangeInclusive<u32> = 0x8000_0000..=0x8000_0006;
-/// `REG_DWORD`: the one type the store holds.
+/// `REG_DWORD`: the type a set keeps.
 const DWORD: u32 = 4;
+/// `REG_SZ`: a string, kept by the back, its size counted with its NUL.
+const TEXT: u32 = 1;
 /// A `REG_DWORD`'s size in bytes.
 const SIZE: u32 = 4;
 /// `REG_CREATED_NEW_KEY` and `REG_OPENED_EXISTING_KEY`.
@@ -75,6 +79,23 @@ pub trait Settings {
     fn write(&self, handle: u32, name: &[u8], value: u32) -> bool;
     /// Lets `handle` go; `false` for one not held.
     fn close(&self, handle: u32) -> bool;
+    /// The string value `name` under the key `handle`: its whole length in
+    /// bytes, no NUL, with as many of its bytes as `into` holds copied
+    /// there. `None` for a value not there or not a string; a back that
+    /// keeps no strings answers `None`, the default.
+    fn read_text(&self, handle: u32, name: &[u8], into: &mut [u8]) -> Option<usize> {
+        let _ = (handle, name, into);
+        None
+    }
+    /// Keeps `text`, no NUL, as the string value `name` under the key
+    /// `handle` and saves it, replacing a value of that name of either
+    /// type; `false` for a name or text the back cannot hold or a save
+    /// that failed. A back that keeps no strings answers `false`, the
+    /// default.
+    fn write_text(&self, handle: u32, name: &[u8], text: &[u8]) -> bool {
+        let _ = (handle, name, text);
+        false
+    }
     /// Writes one line around whatever the target must keep across it.
     fn quiet(&self, line: impl FnOnce()) {
         line();
@@ -102,6 +123,14 @@ impl<S: Settings> Settings for &S {
 
     fn close(&self, handle: u32) -> bool {
         (**self).close(handle)
+    }
+
+    fn read_text(&self, handle: u32, name: &[u8], into: &mut [u8]) -> Option<usize> {
+        (**self).read_text(handle, name, into)
+    }
+
+    fn write_text(&self, handle: u32, name: &[u8], text: &[u8]) -> bool {
+        (**self).write_text(handle, name, text)
     }
 
     fn quiet(&self, line: impl FnOnce()) {
@@ -132,7 +161,7 @@ impl fmt::Display for Bytes<'_> {
 
 /// What a call wrote or kept, the line's `o`, its numbers comma-joined:
 /// empty for a refusal.
-enum Wrote {
+enum Wrote<'a> {
     Nothing,
     /// The handle an open wrote.
     Handle(u32),
@@ -141,11 +170,14 @@ enum Wrote {
     /// The type and size a query wrote, and the value when it had a
     /// buffer.
     Read(u32, u32, Option<u32>),
+    /// The type and size a string's query wrote, and the string, no NUL,
+    /// when it had a buffer: last, so a comma in it reads as its own.
+    Text(u32, u32, Option<&'a [u8]>),
     /// The value a set kept.
     Kept(u32),
 }
 
-impl fmt::Display for Wrote {
+impl fmt::Display for Wrote<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Nothing => Ok(()),
@@ -174,8 +206,23 @@ impl fmt::Display for Wrote {
                     oxide_trace::__shown!(value)
                 ])
             ),
+            Self::Text(kind, size, text) => {
+                let numbers = Args([oxide_trace::__shown!(kind), oxide_trace::__shown!(size)]);
+                match text {
+                    None => write!(f, "{numbers}"),
+                    Some(text) => write!(f, "{numbers},{}", Bytes(text)),
+                }
+            }
         }
     }
+}
+
+/// A value a query found: a `REG_DWORD`, or a `REG_SZ` by its length, no
+/// NUL.
+#[derive(Clone, Copy)]
+enum Found {
+    Dword(u32),
+    Text(usize),
 }
 
 /// One file's registry calls: its row, and its back.
@@ -289,59 +336,88 @@ impl<S: Settings> Front<S> {
         answer
     }
 
-    /// `RegQueryValueExA`: the value `name` under the key `handle`, its 4
-    /// bytes into `data`. `size` is the size the file gives (`None` for a
-    /// null size pointer), `data` its buffer (`None` for a null data
-    /// pointer, which answers the type and size alone). A buffer under 4
-    /// bytes answers `ERROR_MORE_DATA` and the size 4.
+    /// `RegQueryValueExA`: the value `name` under the key `handle` into
+    /// `data`: a `REG_DWORD`'s 4 bytes, or a `REG_SZ`'s bytes and its NUL.
+    /// `size` is the size the file gives (`None` for a null size pointer),
+    /// `data` its buffer (`None` for a null data pointer, which answers the
+    /// type and size alone). A buffer under the value's size (4, or a
+    /// string's length and its NUL) answers `ERROR_MORE_DATA` and the size
+    /// it needs, the buffer untouched.
     pub fn query_value(
         &self,
         handle: u32,
         name: &[u8],
         reserved: u32,
         size: Option<u32>,
-        data: Option<&mut [u8]>,
+        mut data: Option<&mut [u8]>,
     ) -> Queried {
         let errors = self.file.errors;
-        // `short`: the value is there and the buffer under its 4 bytes, so
-        // the refusal still writes the type and the size it needs.
-        let (answer, short) = if reserved != 0 || (data.is_some() && size.is_none()) {
-            (Err(errors.invalid_parameter), false)
+        // The room the buffer gives: the size the file gives, and no more
+        // than the slice it handed.
+        let room = data.as_deref().map_or(0, |data| {
+            usize::try_from(size.unwrap_or(0)).map_or(data.len(), |size| size.min(data.len()))
+        });
+        let found = if reserved != 0 || (data.is_some() && size.is_none()) {
+            Err(errors.invalid_parameter)
         } else {
-            match self
-                .held(handle, errors.not_found)
-                .map(|key| self.settings.read(key, name))
-            {
-                Err(code) => (Err(code), false),
-                Ok(None) => (Err(errors.not_found), false),
-                Ok(Some(value)) => match data {
-                    None => (Ok(None), false),
-                    Some(data) => match data.get_mut(..4) {
-                        Some(slot) if size.unwrap_or(0) >= SIZE => {
-                            slot.copy_from_slice(&value.to_le_bytes());
-                            (Ok(Some(value)), false)
-                        }
-                        _ => (Err(errors.more_data), true),
-                    },
-                },
+            self.held(handle, errors.not_found).and_then(|key| {
+                self.settings
+                    .read(key, name)
+                    .map(Found::Dword)
+                    .or_else(|| self.settings.read_text(key, name, &mut []).map(Found::Text))
+                    .ok_or(errors.not_found)
+                    .map(|found| (key, found))
+            })
+        };
+        // Each found value: its code, and the type and size written.
+        let (code, kind, needed) = match found {
+            Err(code) => (code, 0, 0),
+            Ok((_, Found::Dword(_))) => (0, DWORD, SIZE),
+            Ok((_, Found::Text(length))) => {
+                (0, TEXT, u32::try_from(length + 1).unwrap_or(u32::MAX))
             }
         };
-        let (queried, wrote) = match answer {
-            Ok(read) => (
-                Queried {
-                    code: 0,
-                    wrote: Some((DWORD, SIZE)),
-                },
-                Wrote::Read(DWORD, SIZE, read),
-            ),
-            Err(code) if short => (
-                Queried {
-                    code,
-                    wrote: Some((DWORD, SIZE)),
-                },
-                Wrote::Read(DWORD, SIZE, None),
-            ),
+        let short = data.is_some() && usize::try_from(needed).map_or(true, |needed| room < needed);
+        let (queried, wrote) = match found {
             Err(code) => (Queried { code, wrote: None }, Wrote::Nothing),
+            Ok(_) if short => (
+                Queried {
+                    code: errors.more_data,
+                    wrote: Some((kind, needed)),
+                },
+                if kind == TEXT {
+                    Wrote::Text(kind, needed, None)
+                } else {
+                    Wrote::Read(kind, needed, None)
+                },
+            ),
+            Ok((_, Found::Dword(value))) => {
+                let copied = data.as_deref_mut().map(|data| {
+                    data[..4].copy_from_slice(&value.to_le_bytes());
+                    value
+                });
+                (
+                    Queried {
+                        code,
+                        wrote: Some((kind, needed)),
+                    },
+                    Wrote::Read(kind, needed, copied),
+                )
+            }
+            Ok((key, Found::Text(length))) => {
+                if let Some(data) = data.as_deref_mut() {
+                    self.settings.read_text(key, name, &mut data[..length]);
+                    data[length] = 0;
+                }
+                let text = data.as_deref().map(|data| &data[..length]);
+                (
+                    Queried {
+                        code,
+                        wrote: Some((kind, needed)),
+                    },
+                    Wrote::Text(kind, needed, text),
+                )
+            }
         };
         let size = size.unwrap_or(0);
         let arguments = [
