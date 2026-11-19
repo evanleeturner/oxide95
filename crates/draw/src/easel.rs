@@ -23,6 +23,11 @@ const STOCK_LAST: u32 = 19;
 const STOCK_BITMAP: u32 = STOCK_LAST + 1;
 /// `BLACK_BRUSH`, a context's other slot before any is selected.
 const STOCK_BRUSH: u32 = 4;
+/// `SYSTEM_FONT`, a context's font before any is selected.
+const STOCK_FONT: u32 = 13;
+/// The stock fonts' indexes: `OEM_FIXED_FONT` to `DEVICE_DEFAULT_FONT`, then
+/// `SYSTEM_FIXED_FONT` and `DEFAULT_GUI_FONT`; 15 between them is the palette.
+const STOCK_FONTS: [u32; 7] = [10, 11, 12, 13, 14, 16, 17];
 /// Where stock handles begin; handles made begin past them all.
 const STOCK_BASE: u32 = 0x80;
 /// The first handle made.
@@ -154,8 +159,9 @@ impl Buffer {
         self.pixels[self.row(y) + x as usize]
     }
 
-    /// Sets the pixel at `x`, `y`.
-    fn put(&mut self, x: u32, y: u32, index: u8) {
+    /// Sets the pixel at `x`, `y` of the picture, whichever way its rows lie;
+    /// it panics outside the picture, so a caller clips first.
+    pub fn put(&mut self, x: u32, y: u32, index: u8) {
         let at = self.row(y) + x as usize;
         self.pixels[at] = index;
     }
@@ -397,6 +403,8 @@ struct Context {
     window: Option<u32>,
     bitmap: u32,
     palette: u32,
+    /// A font made by [`Easel::create_font`], or a stock font.
+    font: u32,
     other: u32,
 }
 
@@ -405,6 +413,17 @@ struct Context {
 enum Object {
     Palette(Palette),
     Bitmap(Buffer),
+    /// A font: its record is the text crate's, kept by this handle.
+    Font,
+}
+
+/// The slot of a context an object is selected into.
+#[derive(Clone, Copy)]
+enum Slot {
+    Bitmap,
+    Palette,
+    Font,
+    Other,
 }
 
 struct State {
@@ -455,9 +474,9 @@ impl State {
     }
 
     fn selected(&self, object: u32) -> bool {
-        self.contexts
-            .values()
-            .any(|c| c.bitmap == object || c.palette == object || c.other == object)
+        self.contexts.values().any(|c| {
+            c.bitmap == object || c.palette == object || c.font == object || c.other == object
+        })
     }
 }
 
@@ -631,6 +650,7 @@ impl<B: Back> Easel<B> {
                 window,
                 bitmap: stock(STOCK_BITMAP),
                 palette: stock(STOCK_PALETTE),
+                font: stock(STOCK_FONT),
                 other: stock(STOCK_BRUSH),
             },
         );
@@ -728,31 +748,76 @@ impl<B: Back> Easel<B> {
         count
     }
 
-    /// Selects `object` into `dc`, a bitmap, a palette or a stock object each
-    /// in its own slot; the one it had, 0 for no such context, or for no such
-    /// object.
+    /// Selects `object` into `dc`, a bitmap, a palette, a font or another
+    /// stock object each in its own slot; the one it had, 0 for no such
+    /// context, or for no such object.
     pub fn select(&self, dc: u32, object: u32) -> u32 {
         let state = &mut *self.state.borrow_mut();
-        let kind = state
-            .objects
-            .get(&object)
-            .map(|kept| matches!(kept, Object::Bitmap(_)));
-        let is_stock = (STOCK_BASE..FIRST).contains(&object);
+        let slot = match state.objects.get(&object) {
+            Some(Object::Bitmap(_)) => Slot::Bitmap,
+            Some(Object::Palette(_)) => Slot::Palette,
+            Some(Object::Font) => Slot::Font,
+            None if object == stock(STOCK_BITMAP) => Slot::Bitmap,
+            None if object == stock(STOCK_PALETTE) => Slot::Palette,
+            None if STOCK_FONTS.iter().any(|index| stock(*index) == object) => Slot::Font,
+            None if (STOCK_BASE..FIRST).contains(&object) => Slot::Other,
+            None => return 0,
+        };
         let Some(context) = state.contexts.get_mut(&dc) else {
             return 0;
         };
-        match (kind, is_stock) {
-            (Some(true), _) => core::mem::replace(&mut context.bitmap, object),
-            (Some(false), _) => core::mem::replace(&mut context.palette, object),
-            (None, true) if object == stock(STOCK_BITMAP) => {
-                core::mem::replace(&mut context.bitmap, object)
+        let kept = match slot {
+            Slot::Bitmap => &mut context.bitmap,
+            Slot::Palette => &mut context.palette,
+            Slot::Font => &mut context.font,
+            Slot::Other => &mut context.other,
+        };
+        core::mem::replace(kept, object)
+    }
+
+    /// A font with no record here, its handle: the text crate keeps what it
+    /// was made with by this handle. [`Self::delete_object`] lets it go as it
+    /// does any object, and refuses it while it is selected.
+    pub fn create_font(&self) -> u32 {
+        let state = &mut *self.state.borrow_mut();
+        let handle = state.handle();
+        state.objects.insert(handle, Object::Font);
+        handle
+    }
+
+    /// The font selected into `dc`, a stock font's handle or one made; `None`
+    /// for no such context.
+    #[must_use]
+    pub fn font(&self, dc: u32) -> Option<u32> {
+        self.state
+            .borrow()
+            .contexts
+            .get(&dc)
+            .map(|context| context.font)
+    }
+
+    /// The pixels `dc` draws on and the colours they read through, the
+    /// buffer's own table else the palette last realized, lent to `run`; a
+    /// window's context is then presented, the screen showing those colours,
+    /// as a blit's landing is. `None`, `run` not called, for a context
+    /// holding no pixels, or no such context. `run` must not call this easel.
+    pub fn draw_on<T>(&self, dc: u32, run: impl FnOnce(&mut Buffer, &Palette) -> T) -> Option<T> {
+        let (answer, shows) = {
+            let state = &mut *self.state.borrow_mut();
+            let shows = state.is_window(dc);
+            let realized = state.realized.clone();
+            let buffer = state.pixels_mut(dc)?;
+            let colors = buffer.table.clone().unwrap_or(realized);
+            let answer = run(buffer, &colors);
+            if shows {
+                state.colors = colors;
             }
-            (None, true) if object == stock(STOCK_PALETTE) => {
-                core::mem::replace(&mut context.palette, object)
-            }
-            (None, true) => core::mem::replace(&mut context.other, object),
-            (None, false) => 0,
+            (answer, shows)
+        };
+        if shows {
+            self.present();
         }
+        Some(answer)
     }
 
     /// Lets `object` go; true for a stock object, never let go, and for one

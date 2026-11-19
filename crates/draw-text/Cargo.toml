@@ -1,0 +1,40 @@
+# The text stand-in: GDI32's text names and USER32's DrawTextA over draw's
+# easel, its text inked with one face built in code. The rows build for any
+# target, the browser's included; the fronts, as draw's, where an allocator is.
+[package]
+name = "draw-text"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -2 }
+pedantic = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[features]
+# The fronts and their state, `front::Front` and `state::TextState`, over
+# draw's easel: they allocate, so they stay off where no allocator is, as
+# draw's own.
+desk = ["draw/desk", "window/desk"]
+
+[dependencies]
+draw = { path = "../draw" }
+window = { path = "../window" }
+oxide_trace = { path = "../oxide-trace" }
+log = { version = "0.4", features = ["kv"] }
+
+[dev-dependencies]
+draw = { path = "../draw", features = ["desk", "page"] }
+window = { path = "../window", features = ["desk", "page"] }
+oxide_logline = { path = "../oxide-logline" }
