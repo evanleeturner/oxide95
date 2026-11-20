@@ -22,6 +22,11 @@ pub const DDERR_SURFACELOST: u32 = 0x8876_01c2;
 pub const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
 
 pub const DDBLT_COLORFILL: u32 = 0x400;
+/// A `Blt` by the raster operation in its `DDBLTFX`'s `dwROP`.
+pub const DDBLT_ROP: u32 = 0x2_0000;
+/// The raster operation that copies the source unchanged, the one `Blt`
+/// performs.
+pub const SRCCOPY: u32 = 0x00cc_0020;
 /// `SetCooperativeLevel`'s two flags a level holds both of to take the
 /// screen.
 pub const DDSCL_FULLSCREEN: u32 = 0x1;
@@ -79,6 +84,8 @@ pub const FORMAT_BYTES: u32 = 0x20;
 
 /// A `DDBLTFX`'s words, `dwSize` 100.
 pub const FX_WORDS: usize = 25;
+/// `dwROP`, byte offset 8.
+pub const FX_ROP: usize = 2;
 /// `dwFillColor`, byte offset `0x50`.
 pub const FX_COLOUR: usize = 20;
 /// A palette's entries, `DDPCAPS_8BIT`'s.

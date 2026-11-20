@@ -182,6 +182,33 @@ impl Buffer {
         self.pixels[at] = index;
     }
 
+    /// Where the pixel at `x`, `y` starts in `pixels`, at either depth.
+    fn at(&self, x: u32, y: u32) -> usize {
+        self.row(y) + (x * (self.bits / 8)) as usize
+    }
+
+    /// The pixel at `x`, `y` as a number: an 8-bit picture's index, a 16-bit
+    /// picture's word, low byte first.
+    fn value(&self, x: u32, y: u32) -> u16 {
+        let at = self.at(x, y);
+        if self.bits == 16 {
+            u16::from_le_bytes([self.pixels[at], self.pixels[at + 1]])
+        } else {
+            u16::from(self.pixels[at])
+        }
+    }
+
+    /// Sets the pixel at `x`, `y` to `value`, an 8-bit picture its low byte; it
+    /// panics outside the picture, as [`Self::put`].
+    fn set_value(&mut self, x: u32, y: u32, value: u16) {
+        let at = self.at(x, y);
+        let [low, high] = value.to_le_bytes();
+        self.pixels[at] = low;
+        if self.bits == 16 {
+            self.pixels[at + 1] = high;
+        }
+    }
+
     /// The low 32 bits of the pixels' address, the number a program is
     /// answered. On a 32-bit target, the page's and Windows', it is the
     /// pointer; on a 64-bit host, a number that is not 0 and nothing more:
@@ -527,8 +554,9 @@ fn landing(to: Area, width: u32, height: u32) -> (Range<i64>, Range<i64>) {
 }
 
 /// The source pixels `from` of `source`, scaled by nearest pixel to `to`'s
-/// size, for what lands on a picture of `size`; a pixel outside reads `None`.
-fn scaled(source: &Buffer, from: Area, to: Area, size: (u32, u32)) -> Vec<Option<u8>> {
+/// size, for what lands on a picture of `size`, each its index or word; a pixel
+/// outside reads `None`.
+fn scaled(source: &Buffer, from: Area, to: Area, size: (u32, u32)) -> Vec<Option<u16>> {
     let inside = |x: i64, y: i64| {
         (0..i64::from(source.width)).contains(&x) && (0..i64::from(source.height)).contains(&y)
     };
@@ -540,23 +568,23 @@ fn scaled(source: &Buffer, from: Area, to: Area, size: (u32, u32)) -> Vec<Option
             let x = i64::from(from.x) + column * i64::from(from.width) / i64::from(to.width);
             taken.push(inside(x, y).then(|| {
                 let (x, y) = (u32::try_from(x).unwrap_or(0), u32::try_from(y).unwrap_or(0));
-                source.pixel(x, y)
+                source.value(x, y)
             }));
         }
     }
     taken
 }
 
-/// `taken`, what lands of `to` row by row, onto `target`.
-fn paste(target: &mut Buffer, to: Area, taken: &[Option<u8>]) {
+/// `taken`, what lands of `to` row by row, onto `target`, of its depth.
+fn paste(target: &mut Buffer, to: Area, taken: &[Option<u16>]) {
     let (columns, rows) = landing(to, target.width, target.height);
     let mut pixels = taken.iter();
     for row in rows {
         for column in columns.clone() {
-            let index = pixels.next().copied().flatten();
+            let value = pixels.next().copied().flatten();
             let (x, y) = (i64::from(to.x) + column, i64::from(to.y) + row);
-            if let (Some(index), Ok(x), Ok(y)) = (index, u32::try_from(x), u32::try_from(y)) {
-                target.put(x, y, index);
+            if let (Some(value), Ok(x), Ok(y)) = (value, u32::try_from(x), u32::try_from(y)) {
+                target.set_value(x, y, value);
             }
         }
     }
@@ -890,14 +918,15 @@ impl<B: Back> Easel<B> {
     }
 
     /// `from` of `source`'s pixels scaled onto `to` of `target`'s, each clipped
-    /// to its picture; `Some(())` when both contexts hold pixels. A window's
-    /// target is presented, its colours the source's table or the realized.
+    /// to its picture; `Some(())` when both contexts hold pixels of one depth,
+    /// 8 or 16 bits. A window's target is presented; at 8 bits its colours the
+    /// source's table or the realized.
     pub fn blit(&self, target: u32, to: Area, source: u32, from: Area) -> Option<()> {
         let (taken, table) = {
             let state = self.state.borrow();
             let buffer = state.pixels(source)?;
             let onto = state.pixels(target)?;
-            (buffer.bits == 8 && onto.bits == 8).then_some(())?;
+            (buffer.bits == onto.bits && matches!(onto.bits, 8 | 16)).then_some(())?;
             let size = (onto.width, onto.height);
             (scaled(buffer, from, to, size), buffer.table.clone())
         };
@@ -930,14 +959,17 @@ impl<B: Back> Easel<B> {
         &self,
         target: u32,
         to: Area,
-        taken: &[Option<u8>],
+        taken: &[Option<u16>],
         table: Option<Palette>,
     ) -> Option<()> {
         let shows = {
             let state = &mut *self.state.borrow_mut();
-            paste(state.pixels_mut(target)?, to, taken);
+            let onto = state.pixels_mut(target)?;
+            let indexed = onto.bits == 8;
+            paste(onto, to, taken);
             let shows = state.is_window(target);
-            if shows {
+            // A 16-bit picture shows its words, 5-6-5, never a palette.
+            if shows && indexed {
                 state.colors = table.unwrap_or_else(|| state.realized.clone());
             }
             shows

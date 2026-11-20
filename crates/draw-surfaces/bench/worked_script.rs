@@ -427,6 +427,7 @@ impl<'e, B: Back, W: Windows> Script<'e, B, W> {
             (0, None),
             DDBLT_COLORFILL | DDBLT_WAIT,
             colour,
+            0,
         ));
         let low = u32::from(self.terms.plant == Plant::Copy);
         self.answered(self.surfaces.blt_fast(

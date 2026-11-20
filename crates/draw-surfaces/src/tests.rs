@@ -12,11 +12,11 @@ use window::page::Page as Host;
 
 use crate::com::{Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDMODE, DDERR_INVALIDOBJECT,
-    DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED,
-    DDSCAPS_BACKBUFFER, DDSCAPS_FLIP, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
-    DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE, DESC_WIDTH, DESC_WORDS,
-    Desc, FX_COLOUR, FX_WORDS,
+    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDMODE,
+    DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
+    DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP, DESC_BACK_COUNT,
+    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
+    DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, FX_COLOUR, FX_ROP, FX_WORDS, SRCCOPY,
 };
 use crate::surfaces::Surfaces;
 use crate::table::Row;
@@ -309,7 +309,14 @@ fn a_fill_writes_the_low_byte_over_the_rect_right_and_bottom_exclusive() {
     let surfaces = &parts.surfaces;
     let (_, back) = chain(surfaces);
     assert_eq!(
-        surfaces.blt(back, Some([0, 0, 63, 31]), (0, None), 0x0100_0400, 0xabcd),
+        surfaces.blt(
+            back,
+            Some([0, 0, 63, 31]),
+            (0, None),
+            0x0100_0400,
+            0xabcd,
+            0
+        ),
         DD_OK
     );
     surfaces.with_surface(back, |buffer| {
@@ -319,7 +326,7 @@ fn a_fill_writes_the_low_byte_over_the_rect_right_and_bottom_exclusive() {
         assert_eq!(buffer.pixel(62, 31), 0);
     });
     assert_eq!(
-        surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 7),
+        surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 7, 0),
         DD_OK
     );
     surfaces.with_surface(back, |buffer| assert_eq!(buffer.pixel(63, 31), 7));
@@ -329,13 +336,14 @@ fn a_fill_writes_the_low_byte_over_the_rect_right_and_bottom_exclusive() {
             Some([-9, -9, 900, 900]),
             (0, None),
             DDBLT_COLORFILL,
-            8
+            8,
+            0
         ),
         DD_OK,
         "a wild rectangle lands what fits"
     );
     assert_eq!(
-        surfaces.blt(back, None, (0, None), 0x800, 0),
+        surfaces.blt(back, None, (0, None), 0x800, 0, 0),
         DDERR_UNSUPPORTED
     );
 }
@@ -348,21 +356,169 @@ fn a_blt_onto_the_primary_presents_and_a_copy_lands() {
     let (primary, back) = chain(surfaces);
     let mut rgba = [0_u8; 4];
     assert_eq!(
-        surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 5),
+        surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 5, 0),
         DD_OK
     );
     assert!(!parts.page.read(&mut rgba));
     let whole = [0, 0, 64, 32];
     assert_eq!(
-        surfaces.blt(primary, Some(whole), (back, Some(whole)), DDBLT_WAIT, 0),
+        surfaces.blt(primary, Some(whole), (back, Some(whole)), DDBLT_WAIT, 0, 0),
         DD_OK
     );
     assert!(parts.page.read(&mut rgba));
     assert_eq!(shown(&parts), 5);
     assert_eq!(
-        surfaces.blt(primary, None, (99, None), DDBLT_WAIT, 0),
+        surfaces.blt(primary, None, (99, None), DDBLT_WAIT, 0, 0),
         DDERR_INVALIDOBJECT
     );
+}
+
+/// An off-screen surface as the game asks for one, `CreateSurface
+/// a=7,1e0,280,1,40` (caps, height and width; `DDSCAPS_OFFSCREENPLAIN`), at the
+/// rig's 64 by 32.
+fn off_screen(surfaces: &Rig) -> u32 {
+    let mut desc = [0; DESC_WORDS];
+    desc[DESC_SIZE] = DESC_BYTES;
+    desc[DESC_FLAGS] = 7;
+    desc[DESC_WIDTH] = 64;
+    desc[DESC_HEIGHT] = 32;
+    desc[DESC_CAPS] = 0x40;
+    let mut surface = 0;
+    assert_eq!(surfaces.create_surface(&desc, &mut surface), DD_OK);
+    surface
+}
+
+/// `surface` filled by two colour fills, its left half `left`, its right `right`.
+fn two_halves(surfaces: &Rig, surface: u32, (left, right): (u32, u32)) {
+    for (rect, colour) in [([0, 0, 32, 32], left), ([32, 0, 64, 32], right)] {
+        let answer = surfaces.blt(surface, Some(rect), (0, None), DDBLT_COLORFILL, colour, 0);
+        assert_eq!(answer, DD_OK);
+    }
+}
+
+fn bytes(surfaces: &Rig, surface: u32) -> Vec<u8> {
+    surfaces
+        .with_surface(surface, |buffer| buffer.pixels.clone())
+        .expect("invariant: the surface is live")
+}
+
+/// A game's copy each frame, as its run's lines hold it: `Blt` of a 16-bit
+/// off-screen surface onto the back, `DDBLT_ROP | DDBLT_WAIT` with `SRCCOPY`,
+/// once refused every frame; it lands the source's words byte for byte.
+#[test]
+fn a_16_bit_srccopy_lands_byte_for_byte() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    assert_eq!(surfaces.set_display_mode(64, 32, 16), DD_OK);
+    let (_, back) = chain(surfaces);
+    let source = off_screen(surfaces);
+    two_halves(surfaces, source, (0xf800, 0x07e0));
+    let copied = surfaces.blt(
+        back,
+        None,
+        (source, None),
+        DDBLT_ROP | DDBLT_WAIT,
+        0,
+        SRCCOPY,
+    );
+    assert_eq!(copied, DD_OK);
+    let (from, onto) = (bytes(surfaces, source), bytes(surfaces, back));
+    assert_eq!(onto, from, "byte for byte");
+    assert_eq!(
+        [onto[0], onto[1], onto[126], onto[127]],
+        [0x00, 0xf8, 0xe0, 0x07],
+        "two distinct words, low byte first"
+    );
+}
+
+/// At 8 bits `SRCCOPY` is the plain copy: the same indexes land either way.
+#[test]
+fn an_8_bit_srccopy_is_the_plain_copy() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (_, back) = chain(surfaces);
+    let source = off_screen(surfaces);
+    two_halves(surfaces, source, (3, 9));
+    let plain = surfaces.blt(back, None, (source, None), DDBLT_WAIT, 0, 0);
+    assert_eq!(plain, DD_OK);
+    let plain = bytes(surfaces, back);
+    assert_eq!([plain[0], plain[63]], [3, 9]);
+    plant(surfaces, back, 0);
+    let by_rop = surfaces.blt(
+        back,
+        None,
+        (source, None),
+        DDBLT_ROP | DDBLT_WAIT,
+        0,
+        SRCCOPY,
+    );
+    assert_eq!(by_rop, DD_OK);
+    assert_eq!(bytes(surfaces, back), plain);
+}
+
+/// A raster operation but `SRCCOPY`, `SRCPAINT` and `BLACKNESS` here, is
+/// refused at both depths and lands nothing.
+#[test]
+fn a_rop_but_srccopy_is_refused_at_both_depths() {
+    for bits in [8, 16] {
+        let parts = parts();
+        let surfaces = &parts.surfaces;
+        assert_eq!(surfaces.set_display_mode(64, 32, bits), DD_OK);
+        let (_, back) = chain(surfaces);
+        let source = off_screen(surfaces);
+        two_halves(surfaces, source, (3, 9));
+        for rop in [0x00ee_0086, 0x42] {
+            let flags = DDBLT_ROP | DDBLT_WAIT;
+            let answer = surfaces.blt(back, None, (source, None), flags, 0, rop);
+            assert_eq!(answer, DDERR_UNSUPPORTED, "{bits} bits, {rop:#x}");
+            let untouched = bytes(surfaces, back).iter().all(|&byte| byte == 0);
+            assert!(untouched, "{bits} bits, {rop:#x}");
+        }
+    }
+}
+
+/// The slot a port calls, `0x14`, reads `dwROP` at byte 8 under `DDBLT_ROP`:
+/// `SRCCOPY` copies, `SRCPAINT` and no `DDBLTFX` at all are refused.
+#[test]
+#[expect(unsafe_code, reason = "calling a table as a program does")]
+fn the_blt_slot_reads_the_rop() {
+    type Create = unsafe extern "system" fn(This, *const Desc, *mut This, u32) -> u32;
+    type Attached = unsafe extern "system" fn(This, *const u32, *mut This) -> u32;
+    type Blt = unsafe extern "system" fn(
+        This,
+        *const [i32; 4],
+        This,
+        *const [i32; 4],
+        u32,
+        *const [u32; FX_WORDS],
+    ) -> u32;
+    let (_, object) = com();
+    // SAFETY: as `a_program_walks_the_tables`: each `transmute` gives a slot the
+    // type `ddraw.h` declares; each pointer handed is this test's own, alive
+    // across its call.
+    unsafe {
+        let create: Create = core::mem::transmute(slot(object, 0x18));
+        let mut primary: This = core::ptr::null_mut();
+        let desc = chain_desc(2);
+        assert_eq!(create(object, &raw const desc, &raw mut primary, 0), DD_OK);
+        let attached: Attached = core::mem::transmute(slot(primary, 0x30));
+        let mut back: This = core::ptr::null_mut();
+        let caps = DDSCAPS_BACKBUFFER;
+        assert_eq!(attached(primary, &raw const caps, &raw mut back), DD_OK);
+        let blt: Blt = core::mem::transmute(slot(back, 0x14));
+        let flags = DDBLT_ROP | DDBLT_WAIT;
+        let mut fx = [0_u32; FX_WORDS];
+        fx[0] = 100;
+        let mut answers = Vec::new();
+        for rop in [SRCCOPY, 0x00ee_0086] {
+            fx[FX_ROP] = rop;
+            let null = core::ptr::null();
+            answers.push(blt(back, null, primary, null, flags, &raw const fx));
+        }
+        let null = core::ptr::null();
+        answers.push(blt(back, null, primary, null, flags, null.cast()));
+        assert_eq!(answers, [DD_OK, DDERR_UNSUPPORTED, DDERR_UNSUPPORTED]);
+    }
 }
 
 /// The trace's 1,626 `BltFast`s are all of the back onto itself, nothing and 0.
@@ -824,7 +980,8 @@ fn a_row_names_its_own_refusal() {
 
 /// A 16-bit mode: the screen and the surfaces made after it are 16 bits, the
 /// pitch twice the width, the format 5-6-5 with no palette; a colour fill
-/// writes the colour's low word; a copy between 16-bit surfaces is refused.
+/// writes the colour's low word; a `Blt` copy between 16-bit surfaces lands,
+/// a `BltFast` copy is still refused.
 #[test]
 fn a_16_bit_mode_makes_16_bit_surfaces() {
     use crate::sdk::{DDBLT_COLORFILL, DDPF_RGB, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS};
@@ -841,13 +998,13 @@ fn a_16_bit_mode_makes_16_bit_surfaces() {
     assert_eq!(desc[DESC_FORMAT_FLAGS], DDPF_RGB);
     let masks = [DESC_FORMAT_RED, DESC_FORMAT_GREEN, DESC_FORMAT_BLUE].map(|at| desc[at]);
     assert_eq!(masks, [0xf800, 0x07e0, 0x001f]);
-    let filled = surfaces.blt(primary, None, (0, None), DDBLT_COLORFILL, 0x1234_07e0);
+    let filled = surfaces.blt(primary, None, (0, None), DDBLT_COLORFILL, 0x1234_07e0, 0);
     assert_eq!(filled, DD_OK);
     assert_eq!(parts.easel.shown().pixels[..4], [0xe0, 0x07, 0xe0, 0x07]);
     let fast = surfaces.blt_fast((primary, 0, 0), back, None, 0);
     assert_eq!(fast, DDERR_UNSUPPORTED);
-    assert_eq!(
-        surfaces.blt(primary, None, (back, None), 0, 0),
-        DDERR_UNSUPPORTED
-    );
+    let back_filled = surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 0xf800, 0);
+    assert_eq!(back_filled, DD_OK);
+    assert_eq!(surfaces.blt(primary, None, (back, None), 0, 0, 0), DD_OK);
+    assert_eq!(parts.easel.shown().pixels[..4], [0x00, 0xf8, 0x00, 0xf8]);
 }

@@ -16,14 +16,14 @@ use draw::front::Windows;
 use window::Numbers;
 
 use crate::sdk::{
-    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDOBJECT,
+    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDOBJECT,
     DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED,
     DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP,
     DDSCAPS_FRONTBUFFER, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSD_BACKBUFFERCOUNT,
     DDSD_CAPS, DDSD_HEIGHT, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_WIDTH, DESC_BACK_COUNT, DESC_BYTES,
     DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS,
     DESC_FORMAT_GREEN, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
-    DESC_SURFACE, DESC_WIDTH, Desc, FORMAT_BYTES, GREEN_565, RED_565,
+    DESC_SURFACE, DESC_WIDTH, Desc, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
 };
 use crate::table::Row;
 
@@ -651,9 +651,11 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
 
     /// `Blt`: a colour fill, `colour`'s low byte over `to` clipped (its low word
     /// at 16 bits), or a copy of `from` of `source` scaled onto `to`, each null
-    /// rectangle the whole picture. A target that is the primary presents.
-    /// `DDERR_UNSUPPORTED` for any other flag, a colour key, an effect or a copy
-    /// not 8 bits on both sides; `DDERR_INVALIDOBJECT` for no such surface.
+    /// rectangle the whole picture; a copy is plain or by `DDBLT_ROP` with `rop`
+    /// `SRCCOPY`. A target that is the primary presents. `DDERR_UNSUPPORTED` for
+    /// any other flag or raster operation, a colour key, an effect or a copy not
+    /// of one depth, 8 or 16 bits, on both sides; `DDERR_INVALIDOBJECT` for no
+    /// such surface.
     #[must_use]
     pub fn blt(
         &self,
@@ -662,8 +664,9 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         source: (u32, Option<[i32; 4]>),
         flags: u32,
         colour: u32,
+        rop: u32,
     ) -> u32 {
-        let answer = self.place(target, to, source, flags, colour);
+        let answer = self.place(target, to, source, flags, colour, rop);
         let [left, top, right, bottom] = rect_words(to);
         let [from_left, from_top, from_right, from_bottom] = rect_words(source.1);
         let numbers = [
@@ -679,6 +682,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             from_bottom,
             flags,
             colour,
+            rop,
         ];
         self.line("IDirectDrawSurface::Blt", &numbers, &[], answer);
         answer
@@ -691,6 +695,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         source: (u32, Option<[i32; 4]>),
         flags: u32,
         colour: u32,
+        rop: u32,
     ) -> u32 {
         let Some((pixels, dc)) = self.found(target) else {
             return DDERR_INVALIDOBJECT;
@@ -708,17 +713,32 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             }
             return DD_OK;
         }
-        if flags & !DDBLT_WAIT != 0 {
+        let copies = match flags & !DDBLT_WAIT {
+            0 => true,
+            DDBLT_ROP => rop == SRCCOPY,
+            _ => false,
+        };
+        if !copies {
             return DDERR_UNSUPPORTED;
         }
         self.copy(dc, pixels, to, source)
     }
 
-    /// Whether both pictures are 8 bits, the one depth the easel's blit copies.
+    /// Whether both pictures are 8 bits, the one depth `BltFast` copies.
     fn eight_bits(&self, one: Pixels, other: Pixels) -> bool {
         [one, other]
             .into_iter()
             .all(|pixels| self.lend(pixels, |buffer| buffer.bits) == Some(8))
+    }
+
+    /// Whether both pictures are of one depth, 8 or 16 bits, the depths the
+    /// easel's blit copies.
+    fn one_depth(&self, one: Pixels, other: Pixels) -> bool {
+        let bits = |pixels| self.lend(pixels, |buffer| buffer.bits);
+        matches!(
+            (bits(one), bits(other)),
+            (Some(8), Some(8)) | (Some(16), Some(16))
+        )
     }
 
     fn copy(
@@ -731,7 +751,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let Some((from_pixels, from_dc)) = self.found(source) else {
             return DDERR_INVALIDOBJECT;
         };
-        if !self.eight_bits(pixels, from_pixels) {
+        if !self.one_depth(pixels, from_pixels) {
             return DDERR_UNSUPPORTED;
         }
         let sizes = self.size(pixels).zip(self.size(from_pixels));
