@@ -24,39 +24,171 @@
 //! picture on either side, or one whose size Wine refuses, shows the
 //! picture's top left, since `SetDIBitsToDevice` clips; no window aimed yet
 //! paints nothing and writes no line.
+//!
+//! The six calls are found by name in `user32.dll` and `gdi32.dll` at their
+//! first use, never linked: a program that carries its own `_GetDC@4`, as a
+//! rebuild's generated stubs do, takes a linked call into itself with no
+//! error from the link, and the back paints nothing. A name not found
+//! answers as its call's failure: no size, context 0, rows 0, `false`.
 #![allow(
     unsafe_code,
-    reason = "this back is calls into USER32 and GDI32 and nothing else"
+    reason = "this back is calls into USER32 and GDI32, found through KERNEL32, and nothing else"
 )]
 
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ffi::{CStr, c_char, c_void};
+use core::mem::transmute;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use window::user32::{kept, told_factor};
 
 use crate::easel::{Back, Fit, Painted, Shown, unsigned};
 use crate::front::Windows;
 
+#[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetClientRect(window: u32, rectangle: *mut [i32; 4]) -> u32;
-    fn GetDC(window: u32) -> u32;
-    fn ReleaseDC(window: u32, dc: u32) -> u32;
-    fn UpdateWindow(window: u32) -> u32;
-    fn ValidateRect(window: u32, rectangle: *const [u32; 4]) -> u32;
-    fn SetDIBitsToDevice(
-        dc: u32,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-        from_x: i32,
-        from_y: i32,
-        start: u32,
-        lines: u32,
-        bits: *const u32,
-        header: *const [u32; 10],
-        usage: u32,
-    ) -> i32;
+    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+}
+
+/// `user32.dll`'s handle, 0 until a call first loads it.
+static USER32: AtomicUsize = AtomicUsize::new(0);
+/// `gdi32.dll`'s handle, 0 until a call first loads it.
+static GDI32: AtomicUsize = AtomicUsize::new(0);
+
+/// The function `name` in `library`, found at the call, the library's handle
+/// kept in `module`; none when the host has no such library, or it no such
+/// name.
+fn found(module: &AtomicUsize, library: &CStr, name: &CStr) -> Option<*const c_void> {
+    let mut handle = module.load(Ordering::Relaxed);
+    if handle == 0 {
+        // SAFETY: a NUL-terminated literal. Two first calls at once load it
+        // twice, which only counts the module twice.
+        handle = unsafe { LoadLibraryA(library.as_ptr()) } as usize;
+        module.store(handle, Ordering::Relaxed);
+    }
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: a loaded module's handle, never freed, and a NUL-terminated name.
+    let function = unsafe { GetProcAddress(handle as *mut c_void, name.as_ptr()) };
+    (!function.is_null()).then_some(function)
+}
+
+/// `GetClientRect`'s answer, 0 when not found.
+///
+/// # Safety
+/// `rectangle` is writable for four words.
+unsafe fn get_client_rect(window: u32, rectangle: *mut [i32; 4]) -> u32 {
+    let Some(function) = found(&USER32, c"user32.dll", c"GetClientRect") else {
+        return 0;
+    };
+    // SAFETY: user32's `GetClientRect` has this signature; the rectangle is
+    // the caller's.
+    unsafe {
+        transmute::<*const c_void, unsafe extern "system" fn(u32, *mut [i32; 4]) -> u32>(function)(
+            window, rectangle,
+        )
+    }
+}
+
+/// `GetDC`'s context, 0 when not found.
+fn get_dc(window: u32) -> u32 {
+    let Some(function) = found(&USER32, c"user32.dll", c"GetDC") else {
+        return 0;
+    };
+    // SAFETY: user32's `GetDC` has this signature; a handle only, 0 the
+    // answer for a window that is gone.
+    unsafe { transmute::<*const c_void, unsafe extern "system" fn(u32) -> u32>(function)(window) }
+}
+
+/// `ReleaseDC`'s answer, 0 when not found.
+fn release_dc(window: u32, dc: u32) -> u32 {
+    let Some(function) = found(&USER32, c"user32.dll", c"ReleaseDC") else {
+        return 0;
+    };
+    // SAFETY: user32's `ReleaseDC` has this signature; handles only.
+    unsafe {
+        transmute::<*const c_void, unsafe extern "system" fn(u32, u32) -> u32>(function)(window, dc)
+    }
+}
+
+/// `UpdateWindow`'s answer, 0 when not found.
+fn update_window(window: u32) -> u32 {
+    let Some(function) = found(&USER32, c"user32.dll", c"UpdateWindow") else {
+        return 0;
+    };
+    // SAFETY: user32's `UpdateWindow` has this signature; a handle only.
+    unsafe { transmute::<*const c_void, unsafe extern "system" fn(u32) -> u32>(function)(window) }
+}
+
+/// `ValidateRect`'s answer, 0 when not found.
+///
+/// # Safety
+/// `rectangle` is null or readable for four words.
+unsafe fn validate_rect(window: u32, rectangle: *const [u32; 4]) -> u32 {
+    let Some(function) = found(&USER32, c"user32.dll", c"ValidateRect") else {
+        return 0;
+    };
+    // SAFETY: user32's `ValidateRect` has this signature; the rectangle is
+    // the caller's.
+    unsafe {
+        transmute::<*const c_void, unsafe extern "system" fn(u32, *const [u32; 4]) -> u32>(function)(
+            window, rectangle,
+        )
+    }
+}
+
+/// `SetDIBitsToDevice`'s signature, by GDI32's order.
+type SetDiBits = unsafe extern "system" fn(
+    u32,
+    i32,
+    i32,
+    u32,
+    u32,
+    i32,
+    i32,
+    u32,
+    u32,
+    *const u32,
+    *const [u32; 10],
+    u32,
+) -> i32;
+
+/// `SetDIBitsToDevice`'s rows drawn onto `dc` from 0,0, `width` by
+/// `height`, a top-down picture's rows from 0; 0 when not found.
+///
+/// # Safety
+/// `bits` holds the words `header` says, both alive across the call.
+unsafe fn set_dibits_to_device(
+    dc: u32,
+    width: u32,
+    height: u32,
+    bits: *const u32,
+    header: *const [u32; 10],
+) -> i32 {
+    let Some(function) = found(&GDI32, c"gdi32.dll", c"SetDIBitsToDevice") else {
+        return 0;
+    };
+    // SAFETY: gdi32's `SetDIBitsToDevice` has this signature; the words and
+    // the header are the caller's, and it draws nothing on a null context.
+    unsafe {
+        transmute::<*const c_void, SetDiBits>(function)(
+            dc,
+            0,
+            0,
+            width,
+            height,
+            0,
+            0,
+            0,
+            height,
+            bits,
+            header,
+            DIB_RGB_COLORS,
+        )
+    }
 }
 
 /// `BITMAPINFOHEADER`'s size in bytes, its first word.
@@ -77,14 +209,14 @@ impl Windows for Real {
     fn size(&self, window: u32) -> Option<(u32, u32)> {
         let mut rectangle = [0_i32; 4];
         // SAFETY: the rectangle is a local of the four words the call writes.
-        let answer = unsafe { GetClientRect(window, &raw mut rectangle) };
+        let answer = unsafe { get_client_rect(window, &raw mut rectangle) };
         (answer != 0).then_some((unsigned(rectangle[2]), unsigned(rectangle[3])))
     }
 
     fn update(&self, window: u32) -> bool {
-        // SAFETY: a handle only; Wine answers 0 for one that is not a window.
-        // The window's procedure may run inside: no easel borrow crosses it.
-        unsafe { UpdateWindow(window) != 0 }
+        // Wine answers 0 for a handle that is not a window. The window's
+        // procedure may run inside: no easel borrow crosses it.
+        update_window(window) != 0
     }
 
     fn validate(&self, window: u32, rectangle: Option<[u32; 4]>) -> bool {
@@ -92,7 +224,7 @@ impl Windows for Real {
             .as_ref()
             .map_or(core::ptr::null(), core::ptr::from_ref);
         // SAFETY: the rectangle is null or a local that outlives the call.
-        unsafe { ValidateRect(window, rectangle) != 0 }
+        unsafe { validate_rect(window, rectangle) != 0 }
     }
 }
 
@@ -166,29 +298,13 @@ impl Window {
             0,
             0,
         ];
-        // SAFETY: a handle only; 0 is the answer for a window that is gone,
-        // and `SetDIBitsToDevice` draws nothing on a null context.
-        let dc = unsafe { GetDC(window) };
+        let dc = get_dc(window);
         // SAFETY: `words` holds `width` by `height` words and the header says
-        // so, both alive across the call; a top-down picture's rows run from 0.
-        let rows = unsafe {
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                0,
-                height,
-                words.as_ptr(),
-                &raw const header,
-                DIB_RGB_COLORS,
-            )
-        };
-        // SAFETY: the context `GetDC` handed for this window, handed back.
-        unsafe { ReleaseDC(window, dc) };
+        // so, both alive across the call.
+        let rows =
+            unsafe { set_dibits_to_device(dc, width, height, words.as_ptr(), &raw const header) };
+        // The context `GetDC` handed for this window, handed back.
+        release_dc(window, dc);
         (rows, painted, inside)
     }
 }
