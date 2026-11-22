@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 9 fronts: one file's keyboard and pointer calls over its program's
+//! The 10 fronts: one file's keyboard and pointer calls over its program's
 //! [`Desk`], kept beside its back by [`Input`], each answering in the
 //! file's numbers with one `imp.call` line. A polled name pumps the back
 //! first, so it reads the keys as the host left them.
@@ -18,6 +18,9 @@ const MAPVK_VK_TO_CHAR: u32 = 2;
 const ASYNC_DOWN: u32 = 0x8000;
 /// `GetKeyState`'s bits for a key down, the `SHORT` -128; bit 0 its toggle.
 const KEY_DOWN: u32 = 0xff80;
+/// `GetKeyboardState`'s bit, in a key's byte, for the key down; bit 0 its
+/// toggle.
+const KEYBOARD_DOWN: u8 = 0x80;
 
 /// A cursor's name as `LoadCursorA` is handed it: a resource number below
 /// `0x10000`, or a text.
@@ -165,6 +168,31 @@ impl<'d, S: Screen> Front<'d, S> {
         let answer = if down { KEY_DOWN } else { 0 } | u32::from(toggled);
         self.line(self.file.calls.get_key_state, &[key], &[], answer);
         answer
+    }
+
+    /// `GetKeyboardState`: 1, the 256 keys' bytes written, each `0x80`
+    /// while its key is down, bit 0 its toggle, as the last pump left the
+    /// keys, so each byte is `GetKeyState`'s low 8 bits. The line's `o`
+    /// names each key whose byte is not 0, the key then its byte, in the
+    /// keys' order. Callers: the game file.
+    #[must_use]
+    pub fn get_keyboard_state(&self) -> [u8; 256] {
+        let keys = self.desk.screen().keys();
+        let mut state = [0; 256];
+        for ((byte, down), toggled) in state.iter_mut().zip(keys.down).zip(keys.toggled) {
+            *byte = if down { KEYBOARD_DOWN } else { 0 } | u8::from(toggled);
+        }
+        drop(keys);
+        let (mut wrote, mut length) = ([0; 512], 0);
+        for (key, byte) in (0..).zip(state) {
+            if byte != 0 {
+                wrote[length] = key;
+                wrote[length + 1] = u32::from(byte);
+                length += 2;
+            }
+        }
+        self.line(self.file.calls.get_keyboard_state, &[], &wrote[..length], 1);
+        state
     }
 
     /// `MapVirtualKeyA`: for type 2 the key map's character for `code`, 0

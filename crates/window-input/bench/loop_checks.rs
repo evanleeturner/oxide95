@@ -48,6 +48,7 @@ static INPUT_CALLS: Calls = Calls {
     clip_cursor: "USER32!ClipCursor",
     get_async_key_state: "USER32!GetAsyncKeyState",
     get_key_state: "USER32!GetKeyState",
+    get_keyboard_state: "USER32!GetKeyboardState",
     map_virtual_key: "USER32!MapVirtualKeyA",
     get_focus: "USER32!GetFocus",
 };

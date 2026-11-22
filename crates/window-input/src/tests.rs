@@ -23,6 +23,7 @@ static CALLS: Calls = Calls {
     clip_cursor: "USER32!ClipCursor",
     get_async_key_state: "USER32!GetAsyncKeyState",
     get_key_state: "USER32!GetKeyState",
+    get_keyboard_state: "USER32!GetKeyboardState",
     map_virtual_key: "USER32!MapVirtualKeyA",
     get_focus: "USER32!GetFocus",
 };
@@ -575,4 +576,41 @@ fn get_focus_answers_the_window_the_desk_gave_the_focus() {
         answers,
         [0, 0x0001_0020, 0x0001_0022, 0x0001_0020, 0x0001_0022]
     );
+}
+
+/// `GetKeyboardState`, no run having reached it: its callers' code, the
+/// game file's two frame loops, reads the 256 bytes before each frame's
+/// handler. Shift held, A pressed and let go, Alt pressed twice, all
+/// pumped: Shift's byte `81`, A's `1` (up, toggled), Alt's `80` (down, its
+/// toggle flipped back); B, handed after the pump, is not read, as
+/// `GetKeyState` reads the keys the last pump left. Every other byte 0.
+#[test]
+fn get_keyboard_state_writes_each_keys_byte_as_the_last_pump_left_it() {
+    let desk = desk();
+    let front = Front::new(&ROW, &desk);
+    let back = desk.screen().back();
+    let presses = [
+        (VK_SHIFT, true),
+        (b'A', true),
+        (b'A', false),
+        (VK_MENU, true),
+        (VK_MENU, false),
+        (VK_MENU, true),
+    ];
+    for (at, down) in presses {
+        back.hand(key(at, down));
+    }
+    desk.pump();
+    back.hand(key(b'B', true));
+    let mut state = [0; 256];
+    let lines = debug_lines(|| state = front.get_keyboard_state());
+    assert_eq!(
+        lines,
+        ["imp.call c=USER32!GetKeyboardState o=10,81,12,80,41,1 v=1 by=window-input"]
+    );
+    let mut bytes = [0; 256];
+    bytes[usize::from(VK_SHIFT)] = 0x81;
+    bytes[usize::from(VK_MENU)] = 0x80;
+    bytes[usize::from(b'A')] = 0x01;
+    assert_eq!(state, bytes);
 }

@@ -12,6 +12,7 @@ pub struct Calls {
     pub clip_cursor: &'static str,
     pub get_async_key_state: &'static str,
     pub get_key_state: &'static str,
+    pub get_keyboard_state: &'static str,
     pub map_virtual_key: &'static str,
     pub get_focus: &'static str,
 }

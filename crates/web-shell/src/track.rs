@@ -70,6 +70,7 @@ static INPUT: InputRow = InputRow {
         clip_cursor: "ClipCursor",
         get_async_key_state: "GetAsyncKeyState",
         get_key_state: "GetKeyState",
+        get_keyboard_state: "GetKeyboardState",
         map_virtual_key: "MapVirtualKeyA",
         get_focus: "GetFocus",
     },

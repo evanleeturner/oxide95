@@ -11,9 +11,10 @@
 //! a back and is itself a [`Screen`]: each event the back raised is applied
 //! to the keys before the desk queues it. Events in, the keys out.
 //!
-//! The 9 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
+//! The 10 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
 //! `ShowCursor`, `LoadCursorA`, `ClipCursor`, `GetAsyncKeyState`,
-//! `GetKeyState`, `MapVirtualKeyA` and `GetFocus`, the last reading the
+//! `GetKeyState`, `GetKeyboardState`, `MapVirtualKeyA` and `GetFocus`, the
+//! last reading the
 //! focus `window`'s desk keeps; it has the desk's front alone, its
 //! `user32` front coming with its first measured run under Wine. Each
 //! front's doc names its callers
@@ -27,7 +28,7 @@
 //!
 //! Names a game imports that no row serves yet have no front, as 6 names in
 //! `window`: each comes with its first measured caller. USER32's
-//! `GetKeyboardState`, `ReleaseCapture`, `SetCapture` and `SetCursor`;
+//! `ReleaseCapture`, `SetCapture` and `SetCursor`;
 //! DINPUT's `DirectInputCreateA` and the 7 methods of its interface and
 //! device: `CreateDevice`, `SetProperty`, `Acquire`, `GetDeviceState`,
 //! `GetDeviceData`, `SetDataFormat` and `SetCooperativeLevel`, answered
