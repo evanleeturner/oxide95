@@ -132,6 +132,22 @@ fn next_focus(state: &crate::desk::State, leaving: u32) -> u32 {
         .map_or(0, |row| row.handle)
 }
 
+/// The top window `window` stands in: a child's parents followed up to a
+/// window that is no child or has none; 0 for 0, a window not here, or a
+/// parent gone. The walk takes at most one step a window, so no chain of
+/// parents can hold it.
+fn top_window(state: &crate::desk::State, window: u32) -> u32 {
+    let mut handle = window;
+    for _ in 0..=state.windows.len() {
+        match state.window(handle) {
+            Some(row) if row.style & WS_CHILD != 0 && row.parent != 0 => handle = row.parent,
+            Some(_) => return handle,
+            None => return 0,
+        }
+    }
+    0
+}
+
 /// Two numbers in one, as a message's `l` carries a size or a point: `low`
 /// in the low 16 bits, `high` in the high 16.
 const fn words(low: i32, high: i32) -> u32 {
@@ -1031,6 +1047,20 @@ impl<'d, S: Screen> Front<'d, S> {
         drop(state);
         self.line(self.file.calls.set_focus, &[window], &[], &[], before);
         before
+    }
+
+    /// `GetForegroundWindow`: the window in front, the top window of the one
+    /// holding the focus, a child's parents followed up; 0 none holding it.
+    /// The desk keeps no other program's windows, so its answer stays the
+    /// desk's own while the host's window has lost the user's attention.
+    /// Callers: the game file.
+    #[must_use]
+    pub fn get_foreground_window(&self) -> u32 {
+        let state = self.desk.state();
+        let answer = top_window(&state, state.focus);
+        drop(state);
+        self.line(self.file.calls.get_foreground_window, &[], &[], &[], answer);
+        answer
     }
 
     /// `GetSystemMetrics`: indexes 0 and 1 the screen's width and height

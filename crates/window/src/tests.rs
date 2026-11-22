@@ -27,6 +27,7 @@ static CALLS: Calls = Calls {
     client_to_screen: "USER32!ClientToScreen",
     screen_to_client: "USER32!ScreenToClient",
     set_focus: "USER32!SetFocus",
+    get_foreground_window: "USER32!GetForegroundWindow",
     get_system_metrics: "USER32!GetSystemMetrics",
     def_window_proc: "USER32!DefWindowProcA",
     peek_message: "USER32!PeekMessageA",
@@ -280,6 +281,46 @@ fn showing_a_window_gives_it_the_focus() {
     assert_eq!(front.set_focus(first), first);
     assert_eq!(front.destroy_window(first), 1);
     assert_eq!(front.set_focus(0), 0);
+}
+
+/// `GetForegroundWindow` answers the top window of the one holding the
+/// focus, one line a call: 0 before any is shown, a shown popup, that popup
+/// still while its child holds the focus, a newer popup shown, the first
+/// again once the newer hides, and 0 once the first is destroyed.
+#[test]
+fn get_foreground_window_answers_the_focus_holders_top_window() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let (mut first, mut second) = (0, 0);
+    let mut answers = Vec::new();
+    let lines = debug_lines(|| {
+        answers.push(front.get_foreground_window());
+        first = window(&front);
+        answers.push(front.get_foreground_window());
+        let child = Create {
+            parent: first,
+            ..given(0x5000_0000, [0, 0, 8, 8])
+        };
+        let child = front.create_window(&child, taken);
+        assert_eq!(front.set_focus(child), first);
+        answers.push(front.get_foreground_window());
+        second = made(&front, 0x9000_0000, [0, 0, 0x280, 0x1e0]);
+        answers.push(front.get_foreground_window());
+        assert_eq!(front.show_window(second, 0), 1);
+        answers.push(front.get_foreground_window());
+        assert_eq!(front.destroy_window(first), 1);
+        answers.push(front.get_foreground_window());
+    });
+    assert_eq!(answers, [0, first, first, second, first, 0]);
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("GetForegroundWindow"))
+        .collect();
+    let expected: Vec<String> = answers
+        .iter()
+        .map(|answer| format!("imp.call c=USER32!GetForegroundWindow v={answer:x} by=window"))
+        .collect();
+    assert_eq!(lines, expected);
 }
 
 /// A framed window's client area starts past its frame and caption, the same
