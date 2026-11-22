@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! A program's file calls: open, read, write, seek, the
-//! file's type, close, delete, move and find, written once. Each file the
+//! file's type, close, delete, move, find and a name's attributes, written
+//! once. Each file the
 //! seam serves is a [`table::Row`], kept in its game's rows crate; where
 //! its bytes live is a backend behind [`Folder`]; [`Files`] reads the
 //! call's numbers through the row,
@@ -12,11 +13,14 @@
 //! The level is the import: the calling program's own C library makes
 //! every call, so the front answers only what that library reads back:
 //! the handle, or the failure's; the bytes and
-//! their count; the position; the file's type; the find data's name; the
-//! last error after a failure. What it never reads is never carried: the
-//! security and template an open passes, a seek's high half (its one
-//! caller, the C library's `__lseek_lk`, passes null), a read's overlap, and
-//! every find-data field but the name, which the front clears.
+//! their count; the position; the file's type; the find data's name;
+//! whether a name is read only; the last error after a failure. What it
+//! never reads is never carried: the security and template an open passes,
+//! a seek's high half (its one caller, the C library's `__lseek_lk`, passes
+//! null), a read's overlap, every find-data field but the name, which the
+//! front clears, and every attribute but read only: a name there and not
+//! read only answers the row's plain attributes, a folder too, where
+//! Windows sets its folder bit.
 //!
 //! KERNEL32's 16-bit trio, `_lopen`, `_lread` and `_lclose`
 //! ([`Files::lopen`], [`Files::lread`], [`Files::lclose`]), rides the same
@@ -194,6 +198,9 @@ pub trait Folder {
     /// The find's next name, into `name` with its NUL.
     fn find_next(&self, find: u32, name: &mut [u8]) -> Result<(), Error>;
     fn find_close(&self, find: u32) -> Result<(), Error>;
+    /// Whether `name`, a file or a folder, is read only; a name not there
+    /// fails.
+    fn read_only(&self, name: &CStr) -> Result<bool, Error>;
     /// Keeps `code` as the last error the shell reads after a failure.
     fn fail(&self, code: u32);
     /// Writes one line around whatever the target must keep across it.
@@ -383,6 +390,25 @@ impl<F: Folder> Files<F> {
             &value,
             error,
         );
+        value
+    }
+
+    /// A name's attributes: the row's read-only one, its plain ones for a
+    /// name there and not read only, or the row's invalid answer.
+    pub fn attributes(&self, name: &CStr) -> u32 {
+        let row = self.file;
+        let answer = self
+            .folder
+            .read_only(name)
+            .map(|read_only| if read_only { row.read_only } else { row.plain });
+        let (value, error) = self.settle(answer, row.invalid);
+        self.folder.quiet(|| {
+            log::debug!(
+                c = row.calls.attributes, v:% = oxide_trace::__shown!(value),
+                p:% = Text(name.to_bytes()), e:% = oxide_trace::__shown!(error),
+                by = "kernel-files"; "imp.call"
+            );
+        });
         value
     }
 

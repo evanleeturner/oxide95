@@ -89,7 +89,8 @@ fn counted(source: Source<Vec<u8>>, asked: &Asked) -> Source<Counting> {
 
 /// The disc's answers as a folder: a file opened by any spelling, read,
 /// sought and closed; the refusals by name; handles and finds from 4 by
-/// 4; finds over files and folders in key order.
+/// 4; finds over files and folders in key order; every name there read
+/// only.
 #[test]
 fn the_disc_answers_as_a_folder() {
     for disc in discs() {
@@ -142,6 +143,12 @@ fn the_disc_answers_as_a_folder() {
         let mut short = [0xff; 4];
         assert!(disc.find_first(c"README.*", &mut short).is_ok());
         assert_eq!(&short, b"REA\0");
+
+        assert_eq!(disc.read_only(c"readme.txt"), Ok(true));
+        assert_eq!(disc.read_only(c"DATA\\SOUND.RAW"), Ok(true));
+        assert_eq!(disc.read_only(c"data"), Ok(true));
+        assert_eq!(disc.read_only(c"DATA\\NONE.DAT"), Err(Error::NotFound));
+        assert_eq!(disc.read_only(c"NONE\\X.DAT"), Err(Error::NoPath));
 
         disc.fail(87);
         assert_eq!(disc.last_error(), 87);
@@ -277,7 +284,7 @@ fn a_picked_read_takes_one_range() {
     assert!(asked.borrow().is_empty(), "a read at the end asks nothing");
 }
 
-/// Every call of the 11, answered or refused, writes one
+/// Every call of the 12, answered or refused, writes one
 /// `disc.call` line, its `c` the call; `fail`, the front's bookkeeping,
 /// writes none.
 #[test]
@@ -300,6 +307,7 @@ fn every_call_writes_one_line() {
         _ = disc.open(c"NONE\\X.DAT", READ);
         _ = Folder::read(&disc, 99, &mut got);
         _ = disc.find_next(99, &mut name);
+        _ = disc.read_only(c"README.TXT");
         disc.fail(5);
     });
     let calls = [
@@ -317,6 +325,7 @@ fn every_call_writes_one_line() {
         "open",
         "read",
         "find_next",
+        "read_only",
     ];
     let called: Vec<&str> = lines
         .iter()

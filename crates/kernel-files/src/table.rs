@@ -21,6 +21,7 @@ pub struct Calls {
     pub find_first: &'static str,
     pub find_next: &'static str,
     pub find_close: &'static str,
+    pub attributes: &'static str,
 }
 
 /// The last error each [`crate::Error`] leaves, as the shell reads it.
@@ -50,8 +51,11 @@ pub struct Row {
     pub write: u32,
     /// The sharing every open of the shell's passes (a1: 48 of 48).
     pub share: u32,
-    /// The attributes every open of the shell's passes (a1: 48 of 48).
+    /// The attributes every open of the shell's passes (a1: 48 of 48),
+    /// and the ones a name there and not read only answers.
     pub plain: u32,
+    /// The attribute a read-only name answers.
+    pub read_only: u32,
     /// The dispositions, in [`crate::Create`]'s order.
     pub creates: [u32; 5],
     /// The seek methods, in [`crate::Origin`]'s order.
@@ -60,7 +64,8 @@ pub struct Row {
     pub kinds: [u32; 3],
     /// The type a failed ask answers.
     pub unknown: u32,
-    /// A failed open's or find's handle, and a failed seek's position.
+    /// A failed open's or find's handle, a failed seek's position, and a
+    /// failed attributes ask's answer.
     pub invalid: u32,
     pub errors: Errors,
     /// Where the found name sits in the find data, and its room, its NUL

@@ -22,11 +22,15 @@ pub const ROW: Row = Row {
         find_first: "FindFirstFileA",
         find_next: "FindNextFileA",
         find_close: "FindClose",
+        attributes: "GetFileAttributesA",
     },
     read: 0x8000_0000,
     write: 0x4000_0000,
     share: 1,
     plain: 0x80,
+    // FILE_ATTRIBUTE_READONLY, by its Learn page: the target's run asked
+    // no attributes.
+    read_only: 0x1,
     creates: [1, 2, 3, 4, 5],
     methods: [0, 1, 2],
     kinds: [1, 2, 3],
