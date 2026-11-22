@@ -21,6 +21,7 @@ pub struct Calls {
     pub screen_to_client: &'static str,
     pub set_focus: &'static str,
     pub get_foreground_window: &'static str,
+    pub set_foreground_window: &'static str,
     pub get_system_metrics: &'static str,
     pub def_window_proc: &'static str,
     pub peek_message: &'static str,

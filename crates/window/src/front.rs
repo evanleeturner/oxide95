@@ -1063,6 +1063,29 @@ impl<'d, S: Screen> Front<'d, S> {
         answer
     }
 
+    /// `SetForegroundWindow`: the focus given to the top window `window`
+    /// stands in, a child's parents followed up, 1; 0 for 0 or a window not
+    /// here, the focus kept. As `SetFocus` here, it moves the focus and
+    /// sends no message. Callers: the game file.
+    #[must_use]
+    pub fn set_foreground_window(&self, window: u32) -> u32 {
+        let mut state = self.desk.state();
+        let top = top_window(&state, window);
+        if top != 0 {
+            state.focus = top;
+        }
+        drop(state);
+        let answer = u32::from(top != 0);
+        self.line(
+            self.file.calls.set_foreground_window,
+            &[window],
+            &[],
+            &[],
+            answer,
+        );
+        answer
+    }
+
     /// `GetSystemMetrics`: indexes 0 and 1 the screen's width and height
     /// from the back; any other the row's answer, 0 for one it does not
     /// name. Callers: the shell, the game file, the launcher.
