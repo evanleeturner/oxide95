@@ -16,8 +16,11 @@
 //! a test or a binary does, once, at its root.
 //!
 //! Call: [`install`] `(program, roots, writer, default level)`, or [`body`]
-//! `(record) -> "event k=v"` for a test that reads its own lines.
+//! `(record) -> "event k=v"` for a test that reads its own lines; and
+//! [`writing`] `() -> bool` for a function the writer can reach, which logs
+//! only when it answers false.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
@@ -41,11 +44,38 @@ pub struct Roots<'a> {
     pub cwd: &'a Path,
 }
 
+thread_local! {
+    /// Set while this thread holds the sink's lock (see [`writing`]).
+    static WRITING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is inside the sink's own locked write or flush. A
+/// function the writer reaches on its way asks before it logs: a file write
+/// that fails reads the host's last error, and a front over that read which
+/// logged there would wait on the lock its own thread holds. False on a
+/// thread whose storage is already gone.
+#[must_use]
+pub fn writing() -> bool {
+    WRITING.try_with(Cell::get).unwrap_or(false)
+}
+
 /// Writes each enabled record as one grammar line, whole, under a lock, so
 /// two threads never shear a line.
 struct Sink<W: Write + Send> {
     out: Mutex<W>,
     level: LevelFilter,
+}
+
+impl<W: Write + Send> Sink<W> {
+    /// Runs `act` on the writer under the lock, the thread marked as writing
+    /// across it.
+    fn locked(&self, act: impl FnOnce(&mut W)) {
+        if let Ok(mut out) = self.out.lock() {
+            let _ = WRITING.try_with(|mark| mark.set(true));
+            act(&mut out);
+            let _ = WRITING.try_with(|mark| mark.set(false));
+        }
+    }
 }
 
 impl<W: Write + Send> Log for Sink<W> {
@@ -63,17 +93,17 @@ impl<W: Write + Send> Log for Sink<W> {
             letter(record.level()),
             body(record)
         );
-        if let Ok(mut out) = self.out.lock() {
+        self.locked(|out| {
             // A line that cannot be written is dropped: the program's
             // results never depend on its sink.
             let _ = out.write_all(line.as_bytes());
-        }
+        });
     }
 
     fn flush(&self) {
-        if let Ok(mut out) = self.out.lock() {
+        self.locked(|out| {
             let _ = out.flush();
-        }
+        });
     }
 }
 
@@ -97,9 +127,9 @@ pub fn install<W: Write + Send + 'static>(
     }));
     log::set_logger(sink)?;
     // The facade's level is still off: no line can come before the header.
-    if let Ok(mut out) = sink.out.lock() {
+    sink.locked(|out| {
         let _ = out.write_all(header(program, roots, SystemTime::now()).as_bytes());
-    }
+    });
     log::set_max_level(level);
     Ok(())
 }
