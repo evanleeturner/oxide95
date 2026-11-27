@@ -10,13 +10,14 @@ use draw::page::Page;
 use window::desk::Desk;
 use window::page::Page as Host;
 
-use crate::com::{Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
+use crate::com::{Asked, Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
 use crate::sdk::{
     DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_DCALREADYCREATED,
     DDERR_INVALIDMODE, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE,
     DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP,
     DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH,
-    DESC_SIZE, DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, FX_COLOUR, FX_ROP, FX_WORDS, SRCCOPY,
+    DESC_SIZE, DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, E_NOINTERFACE, FX_COLOUR, FX_ROP,
+    FX_WORDS, SRCCOPY,
 };
 use crate::surfaces::Surfaces;
 use crate::table::Row;
@@ -1073,4 +1074,86 @@ fn get_dc_lends_a_context_on_the_surfaces_pixels() {
         0,
         "a lent context goes with its surface"
     );
+}
+
+/// The IID [`served`] answers, its first byte 0x42 and the rest 0.
+static SERVED: [u8; 16] = {
+    let mut iid = [0; 16];
+    iid[0] = 0x42;
+    iid
+};
+
+/// Another stand-in's query: it serves [`SERVED`] alone, of the object or any
+/// surface, writing a word of its own.
+fn served(asked: Asked, iid: &[u8; 16], out: &mut *mut core::ffi::c_void) -> Option<u32> {
+    let _ = asked;
+    if *iid != SERVED {
+        return None;
+    }
+    *out = core::ptr::without_provenance_mut(0x1234);
+    Some(DD_OK)
+}
+
+type Query = unsafe extern "system" fn(This, *const [u8; 16], *mut *mut core::ffi::c_void) -> u32;
+type Create = unsafe extern "system" fn(This, *const Desc, *mut This, u32) -> u32;
+
+/// With no query handed, `QueryInterface` stays absent; with one, what it serves
+/// is its answer, of the object and a surface alike, and any other IID answers
+/// `E_NOINTERFACE` with the word null and its line, the IID as 4 words.
+#[test]
+#[expect(unsafe_code, reason = "calling the tables as a program does")]
+fn query_interface_hands_on_to_the_query_and_refuses_the_rest() {
+    let (_, object) = com();
+    let mut out: *mut core::ffi::c_void = core::ptr::null_mut();
+    // SAFETY: the interface's own slot, called with this test's own words.
+    unsafe {
+        let query: Query = core::mem::transmute(slot(object, 0));
+        let mut answer = 0;
+        let lines = debug_lines(|| answer = query(object, &raw const SERVED, &raw mut out));
+        assert_eq!(answer, DDERR_UNSUPPORTED);
+        assert_eq!(lines, ["surfaces.absent c=IDirectDraw i=0"]);
+    }
+
+    let parts = parts();
+    let com: &'static ComRig = Box::leak(Box::new(Com::new(parts.surfaces).with_query(served)));
+    let mut object: This = core::ptr::null_mut();
+    // SAFETY: `object` is this test's own word, and each slot is called with
+    // the interface it was read from and this test's own words.
+    unsafe {
+        assert_eq!(com.direct_draw_create(0, &raw mut object, 0), DD_OK);
+        let query: Query = core::mem::transmute(slot(object, 0));
+        assert_eq!(query(object, &raw const SERVED, &raw mut out), DD_OK);
+        assert_eq!(out.addr(), 0x1234);
+        assert_eq!(
+            query(object, core::ptr::null(), &raw mut out),
+            DDERR_INVALIDPARAMS
+        );
+        let other = [7_u8; 16];
+        let mut answer = 0;
+        let lines = debug_lines(|| answer = query(object, &raw const other, &raw mut out));
+        assert_eq!(answer, E_NOINTERFACE);
+        assert!(out.is_null());
+        assert_eq!(
+            lines,
+            [
+                "imp.call c=IDirectDraw::QueryInterface a=7070707,7070707,7070707,7070707 v=80004002 by=draw-surfaces"
+            ]
+        );
+
+        let create: Create = core::mem::transmute(slot(object, 0x18));
+        let mut primary: This = core::ptr::null_mut();
+        let desc = chain_desc(1);
+        assert_eq!(create(object, &raw const desc, &raw mut primary, 0), DD_OK);
+        let query: Query = core::mem::transmute(slot(primary, 0));
+        assert_eq!(query(primary, &raw const SERVED, &raw mut out), DD_OK);
+        assert_eq!(out.addr(), 0x1234);
+        let lines = debug_lines(|| answer = query(primary, &raw const other, &raw mut out));
+        assert_eq!(answer, E_NOINTERFACE);
+        assert_eq!(
+            lines,
+            [
+                "imp.call c=IDirectDrawSurface::QueryInterface a=2,7070707,7070707,7070707,7070707 v=80004002 by=draw-surfaces"
+            ]
+        );
+    }
 }

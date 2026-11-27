@@ -24,7 +24,7 @@ use crate::sdk::{
     DDSD_PIXELFORMAT, DDSD_WIDTH, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
     DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN, DESC_FORMAT_RED,
     DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE, DESC_WIDTH, Desc,
-    FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
+    E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
 };
 use crate::table::Row;
 
@@ -952,5 +952,33 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             log::debug!(c = interface, i:% = i; "surfaces.absent");
         });
         DDERR_UNSUPPORTED
+    }
+
+    /// A `QueryInterface` no stand-in serves, of the object (`surface`
+    /// `None`) or a surface: `E_NOINTERFACE`, the IID shown as its 4 words.
+    #[must_use]
+    pub fn query_refused(&self, surface: Option<u32>, iid: [u32; 4]) -> u32 {
+        let [a, b, c, d] = iid;
+        match surface {
+            None => self.line(
+                "IDirectDraw::QueryInterface",
+                &[a, b, c, d],
+                &[],
+                E_NOINTERFACE,
+            ),
+            Some(surface) => self.line(
+                "IDirectDrawSurface::QueryInterface",
+                &[surface, a, b, c, d],
+                &[],
+                E_NOINTERFACE,
+            ),
+        }
+        E_NOINTERFACE
+    }
+
+    /// Writes `line` around whatever the desk keeps across a line: for a
+    /// stand-in over these surfaces, whose lines need the same.
+    pub fn quiet(&self, line: impl FnOnce()) {
+        self.desk.quiet(line);
     }
 }

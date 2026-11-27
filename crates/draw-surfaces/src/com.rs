@@ -9,6 +9,11 @@
 //!
 //! [`Com::direct_draw_create`] is where a target's exported `DirectDrawCreate`
 //! lands. A [`Com`] lives as long as the program, hence its `'static`.
+//!
+//! The object's and a surface's `QueryInterface` are absent until a program
+//! hands a [`Query`] ([`Com::with_query`]): another stand-in's, which serves
+//! the interfaces it makes (Direct3D's, `draw-3d`'s) and leaves the others
+//! to this crate's `E_NOINTERFACE`.
 #![expect(
     unsafe_code,
     reason = "the seam a program's raw calls land on: each front reads its pointers"
@@ -17,6 +22,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use core::cell::{Cell, RefCell};
+use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 
 use draw::easel::Back;
@@ -56,6 +62,19 @@ pub type Level = fn(window: u32, flags: u32);
 /// as only it runs its window's procedure.
 pub type Mode = fn(window: u32, width: u32, height: u32, bits: u32);
 
+/// What a `QueryInterface` was asked of: the object, or a surface by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Object,
+    Surface(u32),
+}
+
+/// What another stand-in answers a `QueryInterface` of the object or a
+/// surface: handed what was asked, the IID's 16 bytes and the caller's word,
+/// `Some(answer)` when it served the IID and wrote the word, `None` when it
+/// serves no such interface and left the word alone.
+pub type Query = fn(asked: Asked, iid: &[u8; 16], out: &mut *mut c_void) -> Option<u32>;
+
 /// The interfaces handed out, by kind and id; a box's address never moves.
 type Made<B, W> = BTreeMap<(u8, u32), Box<Interface<B, W>>>;
 
@@ -73,6 +92,7 @@ pub struct Com<B: 'static, W: 'static> {
     made: RefCell<Made<B, W>>,
     level: Option<Level>,
     mode: Option<Mode>,
+    query: Option<Query>,
     /// The window the last `SetCooperativeLevel` answered `DD_OK` with both
     /// `DDSCL_FULLSCREEN` and `DDSCL_EXCLUSIVE`; 0 after any other level.
     taken: Cell<u32>,
@@ -86,6 +106,7 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
             made: RefCell::new(BTreeMap::new()),
             level: None,
             mode: None,
+            query: None,
             taken: Cell::new(0),
         }
     }
@@ -108,6 +129,17 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
     pub fn with_mode(self, mode: Mode) -> Self {
         Self {
             mode: Some(mode),
+            ..self
+        }
+    }
+
+    /// This [`Com`], the object's and each surface's `QueryInterface` asking
+    /// `query` first: what it serves is its answer; any other IID answers
+    /// `E_NOINTERFACE`, the caller's word null.
+    #[must_use]
+    pub fn with_query(self, query: Query) -> Self {
+        Self {
+            query: Some(query),
             ..self
         }
     }
@@ -248,10 +280,14 @@ macro_rules! stub {
     };
 }
 
+/// `QueryInterface`'s slot: the IID, then the caller's word.
+type QueryFn<B, W> =
+    unsafe extern "system" fn(This<B, W>, *const [u8; 16], *mut *mut c_void) -> u32;
+
 /// `IDirectDraw`'s table: `ddraw.h`'s 23 in order.
 #[repr(C)]
 pub struct ObjectTable<B: 'static, W: 'static> {
-    pub query_interface: Absent3<B, W>,
+    pub query_interface: QueryFn<B, W>,
     pub add_ref: Absent1<B, W>,
     pub release: Absent1<B, W>,
     pub compact: Absent1<B, W>,
@@ -282,7 +318,7 @@ impl<B: Back + 'static, W: Windows + 'static> ObjectTable<B, W> {
     /// The table a program reads, promoted to live as long as the program.
     const STATIC: &'static Self = &Self::FRONTS;
     const FRONTS: Self = Self {
-        query_interface: stub!(absent3, OBJECT, ObjectTable, query_interface),
+        query_interface: object_query_interface::<B, W>,
         add_ref: stub!(absent1, OBJECT, ObjectTable, add_ref),
         release: object_release::<B, W>,
         compact: stub!(absent1, OBJECT, ObjectTable, compact),
@@ -311,7 +347,7 @@ impl<B: Back + 'static, W: Windows + 'static> ObjectTable<B, W> {
 /// `IDirectDrawSurface`'s table: `ddraw.h`'s 36 in order.
 #[repr(C)]
 pub struct SurfaceTable<B: 'static, W: 'static> {
-    pub query_interface: Absent3<B, W>,
+    pub query_interface: QueryFn<B, W>,
     pub add_ref: Absent1<B, W>,
     pub release: Absent1<B, W>,
     pub add_attached_surface: Absent2<B, W>,
@@ -362,7 +398,7 @@ impl<B: Back + 'static, W: Windows + 'static> SurfaceTable<B, W> {
     /// The table a program reads, promoted to live as long as the program.
     const STATIC: &'static Self = &Self::FRONTS;
     const FRONTS: Self = Self {
-        query_interface: stub!(absent3, SURFACE, SurfaceTable, query_interface),
+        query_interface: surface_query_interface::<B, W>,
         add_ref: stub!(absent1, SURFACE, SurfaceTable, add_ref),
         release: surface_release::<B, W>,
         add_attached_surface: stub!(absent2, SURFACE, SurfaceTable, add_attached_surface),
@@ -435,6 +471,8 @@ const _: () = {
     type D = SurfaceTable<(), ()>;
     type P = PaletteTable<(), ()>;
     assert!(offset_of!(Interface<(), ()>, table) == 0);
+    assert!(offset_of!(O, query_interface) == 0);
+    assert!(offset_of!(D, query_interface) == 0);
     assert!(offset_of!(O, release) == 0x08);
     assert!(offset_of!(O, create_palette) == 0x14);
     assert!(offset_of!(O, create_surface) == 0x18);
@@ -460,6 +498,67 @@ const _: () = {
 // The fronts: each takes the interface the program read its slot from, as `parts`
 // asks; a pointer it hands is null or its own memory, aligned to 32 bits, as the
 // callers' records and locals all are.
+
+/// A `QueryInterface` of the object or a surface: absent with no [`Query`];
+/// else the query's answer, or `E_NOINTERFACE` and the word null.
+/// `DDERR_INVALIDPARAMS` for a null IID or word.
+///
+/// # Safety
+/// `iid` and `out` are null or the caller's own, `out` a pointer's word.
+unsafe fn query_interface<B: Back + 'static, W: Windows + 'static>(
+    com: &'static Com<B, W>,
+    asked: Asked,
+    iid: *const [u8; 16],
+    out: *mut *mut c_void,
+) -> u32 {
+    let kind = if asked == Asked::Object {
+        OBJECT
+    } else {
+        SURFACE
+    };
+    let Some(query) = com.query else {
+        return com.surfaces.absent(NAMES[kind as usize], 0);
+    };
+    // SAFETY: null or the caller's own, by this function's contract.
+    let (iid, out) = unsafe { (iid.as_ref(), out.as_mut()) };
+    let (Some(iid), Some(out)) = (iid, out) else {
+        return DDERR_INVALIDPARAMS;
+    };
+    if let Some(answer) = query(asked, iid, out) {
+        return answer;
+    }
+    *out = core::ptr::null_mut();
+    let mut words = [0; 4];
+    for (word, bytes) in words.iter_mut().zip(iid.chunks_exact(4)) {
+        *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    }
+    let surface = match asked {
+        Asked::Object => None,
+        Asked::Surface(id) => Some(id),
+    };
+    com.surfaces.query_refused(surface, words)
+}
+
+unsafe extern "system" fn object_query_interface<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    iid: *const [u8; 16],
+    out: *mut *mut c_void,
+) -> u32 {
+    // SAFETY: see the fronts' note above; `iid` and `out` are the caller's.
+    unsafe { query_interface(parts(this).0, Asked::Object, iid, out) }
+}
+
+unsafe extern "system" fn surface_query_interface<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    iid: *const [u8; 16],
+    out: *mut *mut c_void,
+) -> u32 {
+    // SAFETY: see the fronts' note above; `iid` and `out` are the caller's.
+    unsafe {
+        let (com, id) = parts(this);
+        query_interface(com, Asked::Surface(id), iid, out)
+    }
+}
 
 unsafe extern "system" fn object_release<B: Back + 'static, W: Windows + 'static>(
     this: This<B, W>,

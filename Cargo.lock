@@ -405,6 +405,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "draw-3d"
+version = "0.1.0"
+dependencies = [
+ "draw",
+ "draw-surfaces",
+ "log",
+ "oxide_logline",
+ "oxide_trace",
+ "window",
+]
+
+[[package]]
 name = "draw-surfaces"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,43 @@
+# The Direct3D stand-in: the first Direct3D's object, device, viewports,
+# execute buffers and textures a program reaches through tables, over
+# draw-surfaces' surfaces. Its reader of execute buffers takes no allocator;
+# the objects do. It builds for any target, the browser's included.
+[package]
+name = "draw-3d"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -2 }
+pedantic = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[features]
+# The objects and the tables, `scene::Scene` and `com::Com`: they allocate,
+# so they stay off where no allocator is, as draw-surfaces'.
+desk = ["dep:draw", "dep:draw-surfaces", "draw-surfaces/desk", "dep:oxide_trace", "dep:log"]
+
+[dependencies]
+draw = { path = "../draw", optional = true }
+draw-surfaces = { path = "../draw-surfaces", optional = true }
+oxide_trace = { path = "../oxide-trace", optional = true }
+log = { version = "0.4", features = ["kv"], optional = true }
+
+[dev-dependencies]
+oxide_trace = { path = "../oxide-trace" }
+log = { version = "0.4", features = ["kv"] }
+draw = { path = "../draw", features = ["page"] }
+draw-surfaces = { path = "../draw-surfaces", features = ["page"] }
+window = { path = "../window", features = ["desk", "page"] }
+oxide_logline = { path = "../oxide-logline" }

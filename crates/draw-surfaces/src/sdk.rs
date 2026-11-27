@@ -23,6 +23,8 @@ pub const DDERR_OUTOFMEMORY: u32 = 0x8007_000e;
 pub const DDERR_SURFACELOST: u32 = 0x8876_01c2;
 /// `E_NOTIMPL`.
 pub const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
+/// `E_NOINTERFACE`: a `QueryInterface` for an interface no stand-in serves.
+pub const E_NOINTERFACE: u32 = 0x8000_4002;
 
 pub const DDBLT_COLORFILL: u32 = 0x400;
 /// A `Blt` by the raster operation in its `DDBLTFX`'s `dwROP`.
