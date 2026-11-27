@@ -5,8 +5,9 @@
 //! at the instructions' end, or at the first instruction it cannot read,
 //! named in its [`Stop`]: it never reads past the bytes it is handed.
 //!
-//! [`read`] tallies the instructions and hands each render state on in its
-//! order; it draws nothing. A `D3DOP_BRANCHFORWARD` is counted and not
+//! [`read`] tallies the instructions and hands each render state, vertex
+//! process and triangle record on in its order, as a [`Met`]; it draws
+//! nothing itself. A `D3DOP_BRANCHFORWARD` is counted and not
 //! taken, no execute status being kept, so the reading goes on past it as a
 //! branch whose test fails does.
 
@@ -193,6 +194,17 @@ pub fn process(record: &[u8]) -> Process {
     }
 }
 
+/// One record a reading hands on, in the buffer's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Met {
+    /// A `D3DOP_STATERENDER` record: the state's number, its value.
+    State(u32, u32),
+    /// A `D3DOP_PROCESSVERTICES` record.
+    Process(Process),
+    /// A `D3DOP_TRIANGLE` record: its 3 vertices, then its flags.
+    Triangle([u16; 4]),
+}
+
 /// What one reading met.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tally {
@@ -210,8 +222,8 @@ pub struct Tally {
 }
 
 /// Reads `bytes`, an execute buffer's instructions, handing each render
-/// state to `render` as its number and value, in order.
-pub fn read(bytes: &[u8], mut render: impl FnMut(u32, u32)) -> Tally {
+/// state, vertex process and triangle record to `met`, in order.
+pub fn read(bytes: &[u8], mut met: impl FnMut(Met)) -> Tally {
     let mut tally = Tally {
         ops: [0; LAST_OP as usize + 1],
         triangles: 0,
@@ -228,16 +240,21 @@ pub fn read(bytes: &[u8], mut render: impl FnMut(u32, u32)) -> Tally {
             D3DOP_STATERENDER => {
                 for record in instruction.records() {
                     let (number, value) = state(record);
-                    render(number, value);
+                    met(Met::State(number, value));
                     tally.states = tally.states.wrapping_add(1);
                 }
             }
             D3DOP_TRIANGLE => {
+                for record in instruction.records() {
+                    met(Met::Triangle(triangle(record)));
+                }
                 tally.triangles = tally.triangles.wrapping_add(u32::from(instruction.count));
             }
             D3DOP_PROCESSVERTICES => {
                 for record in instruction.records() {
-                    tally.vertices = tally.vertices.wrapping_add(process(record).count);
+                    let process = process(record);
+                    met(Met::Process(process));
+                    tally.vertices = tally.vertices.wrapping_add(process.count);
                 }
             }
             _ => {}
@@ -267,7 +284,7 @@ impl fmt::Display for Ops<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Instructions, Ops, Stop, read, triangle};
+    use super::{Instructions, Met, Ops, Process, Stop, read, triangle};
     use crate::sdk::{
         D3DOP_EXIT, D3DOP_PROCESSVERTICES, D3DOP_STATERENDER, D3DOP_TRIANGLE, LAST_OP,
     };
@@ -306,13 +323,27 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_reads_to_its_exit_and_hands_its_states_on_in_order() {
+    fn a_batch_reads_to_its_exit_and_hands_its_records_on_in_order() {
         let mut bytes = batch();
         let exit = u32::try_from(bytes.len() - 4).expect("a short batch");
         bytes.extend_from_slice(&[0xff; 8]);
-        let mut states = Vec::new();
-        let tally = read(&bytes, |number, value| states.push((number, value)));
-        assert_eq!(states, [(1, 7)]);
+        let mut met = Vec::new();
+        let tally = read(&bytes, |record| met.push(record));
+        let process = Process {
+            flags: 2,
+            start: 0,
+            dest: 0,
+            count: 4,
+        };
+        assert_eq!(
+            met,
+            [
+                Met::Process(process),
+                Met::State(1, 7),
+                Met::Triangle([0, 1, 2, 0x700]),
+                Met::Triangle([0, 2, 3, 0x700]),
+            ]
+        );
         assert_eq!(tally.stop, Stop::Exit(exit));
         assert_eq!(tally.read, exit + 4, "nothing past the exit is read");
         assert_eq!((tally.triangles, tally.states, tally.vertices), (2, 1, 4));
@@ -345,28 +376,28 @@ mod tests {
     #[test]
     fn a_reading_with_no_exit_stops_at_the_end() {
         let bytes = instruction(D3DOP_STATERENDER, 8, &[&words(&[9, 2])]);
-        let tally = read(&bytes, |_, _| {});
+        let tally = read(&bytes, |_| {});
         assert_eq!(tally.stop, Stop::End);
         assert_eq!(tally.read, 12);
-        assert_eq!(read(&[], |_, _| {}).stop, Stop::End);
+        assert_eq!(read(&[], |_| {}).stop, Stop::End);
     }
 
     #[test]
     fn a_reading_stops_where_it_cannot_read_and_names_why() {
         let mut short = instruction(D3DOP_STATERENDER, 8, &[&words(&[9, 2])]);
         short.truncate(10);
-        assert_eq!(read(&short, |_, _| {}).stop, Stop::Short(0));
-        assert_eq!(read(&[1, 4], |_, _| {}).stop, Stop::Short(0));
+        assert_eq!(read(&short, |_| {}).stop, Stop::Short(0));
+        assert_eq!(read(&[1, 4], |_| {}).stop, Stop::Short(0));
 
         let mut unknown = instruction(D3DOP_EXIT, 0, &[]);
         unknown[0] = 0x20;
-        assert_eq!(read(&unknown, |_, _| {}).stop, Stop::Unknown(0, 0x20));
+        assert_eq!(read(&unknown, |_| {}).stop, Stop::Unknown(0, 0x20));
         unknown[0] = 0;
-        assert_eq!(read(&unknown, |_, _| {}).stop, Stop::Unknown(0, 0));
+        assert_eq!(read(&unknown, |_| {}).stop, Stop::Unknown(0, 0));
 
         let mut small = batch();
         small[1] = 8;
-        let tally = read(&small, |_, _| {});
+        let tally = read(&small, |_| {});
         assert_eq!(tally.stop, Stop::Small(0, 8));
         assert_eq!(tally.read, 0);
         assert_eq!(Stop::Small(0, 8).to_string(), "small@0:8");
@@ -376,7 +407,7 @@ mod tests {
     fn an_empty_run_of_any_size_is_read_over() {
         let mut bytes = instruction(D3DOP_TRIANGLE, 0, &[]);
         bytes.extend(instruction(D3DOP_EXIT, 0, &[]));
-        let tally = read(&bytes, |_, _| {});
+        let tally = read(&bytes, |_| {});
         assert_eq!((tally.stop, tally.triangles), (Stop::Exit(4), 0));
     }
 }

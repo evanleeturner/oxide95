@@ -6,8 +6,9 @@
 //! and what it wrote.
 //!
 //! [`execute`] is the reader, an execute buffer's instructions, on any
-//! target and with no allocator; [`scene::Scene`] is the portable part, in a
-//! file's 32-bit numbers; [`com::Com`] is the shape a program calls, the
+//! target and with no allocator; [`raster`] is the drawing, one triangle by
+//! a device's render states, the same; [`scene::Scene`] is the portable
+//! part, in a file's 32-bit numbers; [`com::Com`] is the shape a program calls, the
 //! tables in `d3d.h`'s order; [`sdk`] is the headers' numbers.
 //!
 //! No export makes the object: a program asks a `DirectDraw` object's
@@ -26,16 +27,18 @@
 //!
 //! Each call writes one `imp.call` line, `c` the method as
 //! `INTERFACE::NAME`; an `Execute` also writes one `scene.execute` line,
-//! what its reading met.
+//! what its reading met and the triangles it drew.
 //!
-//! The walls, named: nothing is drawn yet, an `Execute` reading its
-//! instructions and keeping the render states they set, and the drawing the
-//! next step; one device is offered, a hardware one, its description what
-//! that drawing will serve ([`scene::device_desc`]); 3 texture formats, all
-//! 16 bits; a branch is never taken; an execute's vertices are placed, not
-//! read; an interface is kept until its [`com::Com`] goes, so a stale
-//! pointer still lands on a table; on a 64-bit host a `Lock`'s `lpData` is
-//! not a pointer, so a host test writes by [`scene::Scene::with_buffer`].
+//! The walls, named: one device is offered, a hardware one, its
+//! description what [`raster`] draws ([`scene::device_desc`]); 3 texture
+//! formats, all 16 bits, though a `DirectDraw` stand-in's surface keeps
+//! 5-6-5 alone, so a texture reads opaque; no depth buffer is attached to
+//! its surfaces yet, so nothing is depth-tested; an 8-bit target is not
+//! drawn on; only `PROCESSVERTICES`' copy places vertices; a branch is
+//! never taken; [`raster`]'s own walls; an interface is kept until its
+//! [`com::Com`] goes, so a stale pointer still lands on a table; on a
+//! 64-bit host a `Lock`'s `lpData` is not a pointer, so a host test writes
+//! by [`scene::Scene::with_buffer`].
 #![cfg_attr(not(test), no_std)]
 
 #[cfg(any(test, feature = "desk"))]
@@ -44,6 +47,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "desk"))]
 pub mod com;
 pub mod execute;
+pub mod raster;
 #[cfg(any(test, feature = "desk"))]
 pub mod scene;
 pub mod sdk;

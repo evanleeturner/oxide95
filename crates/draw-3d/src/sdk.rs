@@ -240,6 +240,88 @@ pub const OP_NAMES: [&str; LAST_OP as usize + 1] = [
 
 /// `D3DRENDERSTATE_TEXTUREHANDLE`, the first render state.
 pub const D3DRENDERSTATE_TEXTUREHANDLE: u32 = 1;
+/// The first Direct3D's `D3DRENDERSTATETYPE` numbers the drawing reads.
+pub const D3DRENDERSTATE_TEXTUREADDRESS: u32 = 3;
+pub const D3DRENDERSTATE_TEXTUREPERSPECTIVE: u32 = 4;
+pub const D3DRENDERSTATE_ZENABLE: u32 = 7;
+pub const D3DRENDERSTATE_FILLMODE: u32 = 8;
+pub const D3DRENDERSTATE_SHADEMODE: u32 = 9;
+pub const D3DRENDERSTATE_ZWRITEENABLE: u32 = 14;
+pub const D3DRENDERSTATE_ALPHATESTENABLE: u32 = 15;
+pub const D3DRENDERSTATE_TEXTUREMAG: u32 = 17;
+pub const D3DRENDERSTATE_TEXTUREMIN: u32 = 18;
+pub const D3DRENDERSTATE_SRCBLEND: u32 = 19;
+pub const D3DRENDERSTATE_DESTBLEND: u32 = 20;
+pub const D3DRENDERSTATE_TEXTUREMAPBLEND: u32 = 21;
+pub const D3DRENDERSTATE_CULLMODE: u32 = 22;
+pub const D3DRENDERSTATE_ZFUNC: u32 = 23;
+pub const D3DRENDERSTATE_ALPHAREF: u32 = 24;
+pub const D3DRENDERSTATE_ALPHAFUNC: u32 = 25;
+pub const D3DRENDERSTATE_BLENDENABLE: u32 = 27;
+pub const D3DRENDERSTATE_FOGENABLE: u32 = 28;
+pub const D3DRENDERSTATE_SPECULARENABLE: u32 = 29;
+pub const D3DRENDERSTATE_FOGCOLOR: u32 = 34;
+pub const D3DRENDERSTATE_FOGTABLEMODE: u32 = 35;
+/// A `D3DVALUE`, a float's bits, as `FOGTABLEEND`.
+pub const D3DRENDERSTATE_FOGTABLESTART: u32 = 36;
+pub const D3DRENDERSTATE_FOGTABLEEND: u32 = 37;
+
+/// `D3DCMPFUNC`.
+pub const D3DCMP_NEVER: u32 = 1;
+pub const D3DCMP_LESS: u32 = 2;
+pub const D3DCMP_EQUAL: u32 = 3;
+pub const D3DCMP_LESSEQUAL: u32 = 4;
+pub const D3DCMP_GREATER: u32 = 5;
+pub const D3DCMP_NOTEQUAL: u32 = 6;
+pub const D3DCMP_GREATEREQUAL: u32 = 7;
+pub const D3DCMP_ALWAYS: u32 = 8;
+/// `D3DBLEND`.
+pub const D3DBLEND_ZERO: u32 = 1;
+pub const D3DBLEND_ONE: u32 = 2;
+pub const D3DBLEND_SRCCOLOR: u32 = 3;
+pub const D3DBLEND_INVSRCCOLOR: u32 = 4;
+pub const D3DBLEND_SRCALPHA: u32 = 5;
+pub const D3DBLEND_INVSRCALPHA: u32 = 6;
+pub const D3DBLEND_DESTALPHA: u32 = 7;
+pub const D3DBLEND_INVDESTALPHA: u32 = 8;
+pub const D3DBLEND_DESTCOLOR: u32 = 9;
+pub const D3DBLEND_INVDESTCOLOR: u32 = 10;
+pub const D3DBLEND_SRCALPHASAT: u32 = 11;
+pub const D3DBLEND_BOTHSRCALPHA: u32 = 12;
+pub const D3DBLEND_BOTHINVSRCALPHA: u32 = 13;
+/// `D3DTEXTUREBLEND`.
+pub const D3DTBLEND_DECAL: u32 = 1;
+pub const D3DTBLEND_MODULATE: u32 = 2;
+pub const D3DTBLEND_DECALALPHA: u32 = 3;
+pub const D3DTBLEND_MODULATEALPHA: u32 = 4;
+pub const D3DTBLEND_COPY: u32 = 7;
+/// `D3DTEXTUREFILTER`: the even ones, `LINEAR`, `MIPLINEAR` and
+/// `LINEARMIPLINEAR`, mix 4 texels.
+pub const D3DFILTER_NEAREST: u32 = 1;
+pub const D3DFILTER_LINEAR: u32 = 2;
+/// `D3DTEXTUREADDRESS`.
+pub const D3DTADDRESS_WRAP: u32 = 1;
+pub const D3DTADDRESS_MIRROR: u32 = 2;
+pub const D3DTADDRESS_CLAMP: u32 = 3;
+/// `D3DSHADEMODE`.
+pub const D3DSHADE_FLAT: u32 = 1;
+pub const D3DSHADE_GOURAUD: u32 = 2;
+/// `D3DFILLMODE`'s solid fill, the one drawn.
+pub const D3DFILL_SOLID: u32 = 3;
+/// `D3DCULL`.
+pub const D3DCULL_NONE: u32 = 1;
+pub const D3DCULL_CW: u32 = 2;
+pub const D3DCULL_CCW: u32 = 3;
+/// `D3DFOGMODE`.
+pub const D3DFOG_NONE: u32 = 0;
+pub const D3DFOG_LINEAR: u32 = 3;
+
+/// `D3DPROCESSVERTICES_*`: the operation, under its mask, and the copy, the
+/// one a transformed and lit vertex takes.
+pub const D3DPROCESSVERTICES_COPY: u32 = 2;
+pub const D3DPROCESSVERTICES_OPMASK: u32 = 7;
+/// `D3DPRASTERCAPS_FOGTABLE`: fog by a pixel's depth.
+pub const D3DPRASTERCAPS_FOGTABLE: u32 = 0x100;
 
 /// `ddraw.h`'s caps and flags a texture format's description holds.
 pub const DDSD_CAPS: u32 = 0x1;

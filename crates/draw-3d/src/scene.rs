@@ -6,15 +6,24 @@
 //!
 //! Each method writes one `imp.call` line (`by=draw-3d`) and answers an
 //! `HRESULT`, a `Release` its count; an `Execute` also writes one
-//! `scene.execute` line, what its reading met. A device is made by a
-//! surface's `QueryInterface` and draws on that surface; it keeps each render
-//! state its executes set, as a device does across executes. Nothing is
-//! drawn yet: the states and the tallies are what the drawing will read.
+//! `scene.execute` line, what its reading met and drew. A device is made by
+//! a surface's `QueryInterface` and draws on that surface; it keeps each
+//! render state its executes set, as a device does across executes.
+//!
+//! An `Execute` draws each triangle in its order by [`crate::raster`]'s
+//! rules, onto its device's surface at 16 bits; at 8 it reads and keeps the
+//! states and draws nothing. A [`Lender`] lends one surface at a time, so the
+//! textures a batch names and the depth buffer are copied out first, and
+//! the depth copied back after: a texture that is the target reads as it was
+//! before the batch. Only `PROCESSVERTICES`' copy places vertices, a
+//! transformed and lit vertex's; a transform or a light leaves its
+//! vertices as they were, all 0 for a fresh execute.
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
+use core::ops::Range;
 
 use draw::easel::{Back, Buffer};
 use draw::front::Windows;
@@ -25,7 +34,8 @@ use draw_surfaces::sdk::{
 };
 use draw_surfaces::surfaces::Surfaces;
 
-use crate::execute::{self, Ops, Tally};
+use crate::execute::{self, Instructions, Met, Ops, Process, Tally};
+use crate::raster::{self, Canvas, Format, Image, Plane, Shape, States, Vertex};
 use crate::sdk::{
     BUFFER_BYTES, BUFFER_CAPS, BUFFER_DATA, BUFFER_DESC_BYTES, BUFFER_FLAGS, BUFFER_SIZE,
     BufferDesc, CLASS_E_NOAGGREGATION, D3D_OK, D3DCOLOR_RGB, D3DDD_ALL, D3DDEB_BUFSIZE,
@@ -34,24 +44,26 @@ use crate::sdk::{
     D3DDEVCAPS_TEXTUREVIDEOMEMORY, D3DDEVCAPS_TLVERTEXSYSTEMMEMORY, D3DDEVCAPS_TLVERTEXVIDEOMEMORY,
     D3DERR_EXECUTE_FAILED, D3DERR_EXECUTE_LOCKED, D3DERR_EXECUTE_NOT_LOCKED, D3DERR_INVALID_DEVICE,
     D3DERR_SCENE_IN_SCENE, D3DERR_SCENE_NOT_IN_SCENE, D3DERR_TEXTURE_LOAD_FAILED,
-    D3DERR_VIEWPORTHASNODEVICE, D3DPBLENDCAPS_INVSRCALPHA, D3DPBLENDCAPS_ONE,
-    D3DPBLENDCAPS_SRCALPHA, D3DPBLENDCAPS_ZERO, D3DPCMPCAPS_ALL, D3DPMISCCAPS_CULLNONE,
-    D3DPRASTERCAPS_DITHER, D3DPRASTERCAPS_SUBPIXEL, D3DPRASTERCAPS_SUBPIXELX, D3DPRASTERCAPS_ZTEST,
-    D3DPSHADECAPS_ALPHAFLATBLEND, D3DPSHADECAPS_ALPHAGOURAUDBLEND, D3DPSHADECAPS_COLORFLATRGB,
-    D3DPSHADECAPS_COLORGOURAUDRGB, D3DPTADDRESSCAPS_CLAMP, D3DPTADDRESSCAPS_WRAP,
-    D3DPTBLENDCAPS_COPY, D3DPTBLENDCAPS_DECAL, D3DPTBLENDCAPS_MODULATE,
+    D3DERR_VIEWPORTHASNODEVICE, D3DOP_STATERENDER, D3DOP_TRIANGLE, D3DPBLENDCAPS_INVSRCALPHA,
+    D3DPBLENDCAPS_ONE, D3DPBLENDCAPS_SRCALPHA, D3DPBLENDCAPS_ZERO, D3DPCMPCAPS_ALL,
+    D3DPMISCCAPS_CULLNONE, D3DPRASTERCAPS_DITHER, D3DPRASTERCAPS_FOGTABLE, D3DPRASTERCAPS_SUBPIXEL,
+    D3DPRASTERCAPS_SUBPIXELX, D3DPRASTERCAPS_ZTEST, D3DPROCESSVERTICES_COPY,
+    D3DPROCESSVERTICES_OPMASK, D3DPSHADECAPS_ALPHAFLATBLEND, D3DPSHADECAPS_ALPHAGOURAUDBLEND,
+    D3DPSHADECAPS_COLORFLATRGB, D3DPSHADECAPS_COLORGOURAUDRGB, D3DPTADDRESSCAPS_CLAMP,
+    D3DPTADDRESSCAPS_WRAP, D3DPTBLENDCAPS_COPY, D3DPTBLENDCAPS_DECAL, D3DPTBLENDCAPS_MODULATE,
     D3DPTBLENDCAPS_MODULATEALPHA, D3DPTEXTURECAPS_ALPHA, D3DPTEXTURECAPS_PERSPECTIVE,
     D3DPTEXTURECAPS_POW2, D3DPTEXTURECAPS_TRANSPARENCY, D3DPTFILTERCAPS_LINEAR,
-    D3DPTFILTERCAPS_NEAREST, DATA_INSTRUCTION_LENGTH, DATA_INSTRUCTION_OFFSET, DATA_VERTEX_COUNT,
-    DATA_VERTEX_OFFSET, DATA_WORDS, DDBD_16, DDERR_INVALIDPARAMS, DDERR_OUTOFMEMORY,
-    DDERR_UNSUPPORTED, DDPF_ALPHAPIXELS, DDPF_RGB, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
-    DESC_FORMAT_ALPHA, DEVICE_BYTES, DEVICE_CAPS, DEVICE_CLIPPING, DEVICE_COLOR_MODEL,
-    DEVICE_FLAGS, DEVICE_LIGHTING, DEVICE_LINE_CAPS, DEVICE_MAX_BUFFER, DEVICE_MAX_VERTICES,
-    DEVICE_RENDER_DEPTH, DEVICE_SIZE, DEVICE_TRANSFORM, DEVICE_TRI_CAPS, DEVICE_WORDS,
-    DEVICE_Z_DEPTH, DeviceDesc, ExecuteData, Guid, IID_IDIRECT3D, IID_IDIRECT3DHALDEVICE,
-    IID_IDIRECT3DTEXTURE, PRIM_ALPHA_COMPARE, PRIM_BYTES, PRIM_DEST_BLEND, PRIM_MISC, PRIM_RASTER,
-    PRIM_SHADE, PRIM_SOURCE_BLEND, PRIM_TEXTURE, PRIM_TEXTURE_ADDRESS, PRIM_TEXTURE_BLEND,
-    PRIM_TEXTURE_FILTER, PRIM_Z_COMPARE, TLVERTEX_BYTES, VIEWPORT_BYTES, ViewportData,
+    D3DPTFILTERCAPS_NEAREST, D3DRENDERSTATE_TEXTUREHANDLE, DATA_INSTRUCTION_LENGTH,
+    DATA_INSTRUCTION_OFFSET, DATA_VERTEX_COUNT, DATA_VERTEX_OFFSET, DATA_WORDS, DDBD_16,
+    DDERR_INVALIDPARAMS, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDPF_ALPHAPIXELS, DDPF_RGB,
+    DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT, DESC_FORMAT_ALPHA, DEVICE_BYTES, DEVICE_CAPS,
+    DEVICE_CLIPPING, DEVICE_COLOR_MODEL, DEVICE_FLAGS, DEVICE_LIGHTING, DEVICE_LINE_CAPS,
+    DEVICE_MAX_BUFFER, DEVICE_MAX_VERTICES, DEVICE_RENDER_DEPTH, DEVICE_SIZE, DEVICE_TRANSFORM,
+    DEVICE_TRI_CAPS, DEVICE_WORDS, DEVICE_Z_DEPTH, DeviceDesc, ExecuteData, Guid, IID_IDIRECT3D,
+    IID_IDIRECT3DHALDEVICE, IID_IDIRECT3DTEXTURE, PRIM_ALPHA_COMPARE, PRIM_BYTES, PRIM_DEST_BLEND,
+    PRIM_MISC, PRIM_RASTER, PRIM_SHADE, PRIM_SOURCE_BLEND, PRIM_TEXTURE, PRIM_TEXTURE_ADDRESS,
+    PRIM_TEXTURE_BLEND, PRIM_TEXTURE_FILTER, PRIM_Z_COMPARE, TLVERTEX_BYTES, VIEWPORT_BYTES,
+    ViewportData,
 };
 
 /// The biggest execute buffer made, in bytes: 16 times the 64 KiB a caller
@@ -92,6 +104,17 @@ pub trait Lender {
     fn quiet(&self, line: impl FnOnce()) {
         line();
     }
+    /// The depth buffer attached to surface `target`, a surface; `None`
+    /// for none, a device then drawing with no depth test. None is attached
+    /// to a `DirectDraw` stand-in's surfaces yet.
+    fn depth(&self, _target: u32) -> Option<u32> {
+        None
+    }
+    /// Surface `surface`'s pixel format at 16 bits: 5-6-5, the one a
+    /// `DirectDraw` stand-in's surface keeps.
+    fn format(&self, _surface: u32) -> Format {
+        Format::FIVE_SIX_FIVE
+    }
 }
 
 impl<T: Lender> Lender for &T {
@@ -101,6 +124,14 @@ impl<T: Lender> Lender for &T {
 
     fn quiet(&self, line: impl FnOnce()) {
         (**self).quiet(line);
+    }
+
+    fn depth(&self, target: u32) -> Option<u32> {
+        (**self).depth(target)
+    }
+
+    fn format(&self, surface: u32) -> Format {
+        (**self).format(surface)
     }
 }
 
@@ -151,12 +182,12 @@ fn as_bytes(words: &mut [u32]) -> &mut [u8] {
 }
 
 /// The description the one device answers, the same as its hardware's and
-/// its emulation's: what the drawing to come will do. 16-bit targets and
+/// its emulation's: what [`crate::raster`] draws. 16-bit targets and
 /// depths, transformed and lit vertices only (`D3DTLVERTEX`), no lights, no
 /// clipping, lines and points not drawn; triangles flat or Gouraud, with a
 /// depth test of every comparison, textures perspective-correct, nearest or
 /// linear, wrapped or clamped, decal, modulate or copy, alpha by a test or
-/// one blend, source alpha over its inverse.
+/// one blend, source alpha over its inverse; fog by a pixel's depth.
 #[must_use]
 pub fn device_desc() -> DeviceDesc {
     let mut desc = [0; DEVICE_WORDS];
@@ -178,6 +209,7 @@ pub fn device_desc() -> DeviceDesc {
     desc[tri] = PRIM_BYTES;
     desc[tri + PRIM_MISC] = D3DPMISCCAPS_CULLNONE;
     desc[tri + PRIM_RASTER] = D3DPRASTERCAPS_DITHER
+        | D3DPRASTERCAPS_FOGTABLE
         | D3DPRASTERCAPS_ZTEST
         | D3DPRASTERCAPS_SUBPIXEL
         | D3DPRASTERCAPS_SUBPIXELX;
@@ -660,9 +692,10 @@ impl<L: Lender> Scene<L> {
     }
 
     /// `Execute`: reads the buffer's instructions where its execute data
-    /// places them, the device keeping each render state they set, and
-    /// answers `D3D_OK` with one `scene.execute` line of what the reading
-    /// met. `D3DERR_EXECUTE_LOCKED` for a locked buffer;
+    /// places them, the device keeping each render state they set and
+    /// drawing each triangle, and answers `D3D_OK` with one `scene.execute`
+    /// line of what the reading met and drew. `D3DERR_EXECUTE_LOCKED` for a
+    /// locked buffer;
     /// `D3DERR_EXECUTE_FAILED`, nothing read, when the data places the
     /// vertices or the instructions past the buffer's end;
     /// `DDERR_INVALIDPARAMS` for no such buffer or viewport. `flags`
@@ -670,40 +703,124 @@ impl<L: Lender> Scene<L> {
     /// vertex is clipped here.
     #[must_use]
     pub fn execute(&self, device: u32, buffer: u32, viewport: u32, flags: u32) -> u32 {
-        let (answer, tally) = {
+        let (answer, met) = {
             let state = &mut *self.state.borrow_mut();
+            let State {
+                devices,
+                buffers,
+                viewports,
+                textures,
+                ..
+            } = state;
             let found = (
-                state.devices.get_mut(&device),
-                state.buffers.get_mut(&buffer),
-                state.viewports.contains_key(&viewport),
+                devices.get_mut(&device),
+                buffers.get_mut(&buffer),
+                viewports.contains_key(&viewport),
             );
             match found {
-                (Some(device_kept), Some(kept), true) => run(device_kept, kept),
+                (Some(device_kept), Some(kept), true) => self.run(device_kept, kept, textures),
                 (None, _, _) => (D3DERR_INVALID_DEVICE, None),
                 _ => (DDERR_INVALIDPARAMS, None),
             }
         };
         self.line("IDirect3DDevice::Execute", &[flags], &[], answer);
-        if let Some(tally) = tally {
-            self.tally(&tally);
+        if let Some((tally, drawn)) = met {
+            self.tally(&tally, drawn);
         }
         answer
     }
 
-    /// The `scene.execute` line of one reading.
-    fn tally(&self, tally: &Tally) {
+    /// One execute's reading and drawing: the answer, and when it read, the
+    /// tally and the triangles drawn.
+    fn run(
+        &self,
+        device: &mut Device,
+        kept: &mut Commands,
+        textures: &BTreeMap<u32, Texture>,
+    ) -> (u32, Option<(Tally, u32)>) {
+        if kept.locked {
+            return (D3DERR_EXECUTE_LOCKED, None);
+        }
+        let Some((vertices, instructions)) = placed(kept) else {
+            return (D3DERR_EXECUTE_FAILED, None);
+        };
+        let bytes: &[u8] = as_bytes(&mut kept.words);
+        let (vertices, instructions) = (&bytes[vertices], &bytes[instructions]);
+        let count = usize::try_from(kept.data[DATA_VERTEX_COUNT]).unwrap_or(0);
+        let draws = Instructions::new(instructions)
+            .any(|instruction| instruction.op == D3DOP_TRIANGLE && instruction.count > 0);
+        let surface = device.surface;
+        let (copies, depth) = if draws {
+            let current = device.states.get(&D3DRENDERSTATE_TEXTUREHANDLE).copied();
+            let copies = handles(instructions, current)
+                .into_iter()
+                .filter_map(|handle| self.copy(handle, textures.get(&handle)?.surface))
+                .collect();
+            let depth = self.lender.depth(surface);
+            (copies, depth.and_then(|z| Some((z, self.copy(0, z)?))))
+        } else {
+            (Vec::new(), None)
+        };
+        let (z, depth) = depth.unzip();
+        let mut batch = Batch {
+            vertices,
+            pool: vec![Vertex::default(); count],
+            states: &mut device.states,
+            resolved: None,
+            textures: &copies,
+            depth,
+            format: self.lender.format(surface),
+            drawn: 0,
+        };
+        let on_target = self.lender.lend(surface, |buffer| {
+            (buffer.bits == 16).then(|| {
+                let mut target = plane_of(buffer);
+                execute::read(instructions, |met| batch.met(met, Some(&mut target)))
+            })
+        });
+        let tally = on_target
+            .flatten()
+            .unwrap_or_else(|| execute::read(instructions, |met| batch.met(met, None)));
+        if let (Some(z), Some(depth), true) = (z, &batch.depth, batch.drawn > 0) {
+            self.lender.lend(z, |buffer| {
+                if buffer.pixels.len() == depth.pixels.len() {
+                    buffer.pixels.copy_from_slice(&depth.pixels);
+                }
+            });
+        }
+        (D3D_OK, Some((tally, batch.drawn)))
+    }
+
+    /// Surface `surface`'s pixels copied out at 16 bits, as `handle`'s;
+    /// `None` for no such surface or one at 8 bits.
+    fn copy(&self, handle: u32, surface: u32) -> Option<Copied> {
+        let format = self.lender.format(surface);
+        let copied = self.lender.lend(surface, |buffer| {
+            (buffer.bits == 16).then(|| (shape_of(buffer), buffer.pixels.clone()))
+        });
+        let (shape, pixels) = copied.flatten()?;
+        Some(Copied {
+            handle,
+            shape,
+            pixels,
+            format,
+        })
+    }
+
+    /// The `scene.execute` line of one reading and the triangles it drew.
+    fn tally(&self, tally: &Tally, drawn: u32) {
         let ops = Ops(&tally.ops);
-        let (v, i) = (
+        let (vertices, read) = (
             oxide_trace::__shown!(tally.vertices),
             oxide_trace::__shown!(tally.read),
         );
-        let (t, s) = (
+        let (triangles, states) = (
             oxide_trace::__shown!(tally.triangles),
             oxide_trace::__shown!(tally.states),
         );
-        let stop = tally.stop;
+        let (drawn, stop) = (oxide_trace::__shown!(drawn), tally.stop);
         self.lender.quiet(|| {
-            log::debug!(v:% = v, i:% = i, ops:% = ops, t:% = t, s:% = s, stop:% = stop; "scene.execute");
+            log::debug!(v:% = vertices, i:% = read, ops:% = ops, t:% = triangles, d:% = drawn, s:% = states, stop:% = stop; "scene.execute");
         });
     }
 
@@ -835,29 +952,140 @@ fn release_in<T>(made: &mut BTreeMap<u32, T>, id: u32, refs: impl Fn(&mut T) -> 
     left
 }
 
-/// One execute's reading: the answer, and the tally when it read.
-fn run(device: &mut Device, kept: &mut Commands) -> (u32, Option<Tally>) {
-    if kept.locked {
-        return (D3DERR_EXECUTE_LOCKED, None);
-    }
+/// Where a buffer's execute data places its vertices and its
+/// instructions, each within its bytes; `None` for a place past their end.
+fn placed(kept: &Commands) -> Option<(Range<usize>, Range<usize>)> {
     let place = |at: usize| usize::try_from(kept.data[at]).ok();
-    let vertices = place(DATA_VERTEX_COUNT)
-        .and_then(|count| count.checked_mul(TLVERTEX_BYTES as usize))
-        .zip(place(DATA_VERTEX_OFFSET))
-        .and_then(|(length, start)| start.checked_add(length));
-    let start = place(DATA_INSTRUCTION_OFFSET);
-    let end = start
-        .zip(place(DATA_INSTRUCTION_LENGTH))
-        .and_then(|(start, length)| start.checked_add(length));
+    let vertex_start = place(DATA_VERTEX_OFFSET)?;
+    let vertex_end = place(DATA_VERTEX_COUNT)?
+        .checked_mul(TLVERTEX_BYTES as usize)?
+        .checked_add(vertex_start)?;
+    let start = place(DATA_INSTRUCTION_OFFSET)?;
+    let end = start.checked_add(place(DATA_INSTRUCTION_LENGTH)?)?;
     let bytes = kept.bytes as usize;
-    let within = |end: Option<usize>| end.filter(|end| *end <= bytes);
-    let (Some(_), Some(start), Some(end)) = (within(vertices), start, within(end)) else {
-        return (D3DERR_EXECUTE_FAILED, None);
-    };
-    let instructions = &as_bytes(&mut kept.words)[start..end];
-    let states = &mut device.states;
-    let tally = execute::read(instructions, |number, value| {
-        states.insert(number, value);
-    });
-    (D3D_OK, Some(tally))
+    (vertex_end <= bytes && end <= bytes).then_some((vertex_start..vertex_end, start..end))
+}
+
+/// The texture handles a batch may draw by: the device's before it, then
+/// each its instructions set, once each.
+fn handles(instructions: &[u8], current: Option<u32>) -> Vec<u32> {
+    let mut handles: Vec<u32> = current.into_iter().collect();
+    let states = Instructions::new(instructions)
+        .filter(|instruction| instruction.op == D3DOP_STATERENDER)
+        .flat_map(|instruction| instruction.records().map(execute::state));
+    for (number, value) in states {
+        if number == D3DRENDERSTATE_TEXTUREHANDLE && !handles.contains(&value) {
+            handles.push(value);
+        }
+    }
+    handles
+}
+
+fn shape_of(buffer: &Buffer) -> Shape {
+    Shape {
+        width: buffer.width,
+        height: buffer.height,
+        pitch: buffer.pitch,
+        bottom_up: buffer.bottom_up,
+    }
+}
+
+fn plane_of(buffer: &mut Buffer) -> Plane<'_> {
+    Plane {
+        shape: shape_of(buffer),
+        pixels: &mut buffer.pixels,
+    }
+}
+
+/// A surface's pixels copied out for one execute: a texture's, by its
+/// handle, or the depth buffer's, handle 0.
+struct Copied {
+    handle: u32,
+    shape: Shape,
+    pixels: Vec<u8>,
+    format: Format,
+}
+
+/// One execute's drawing: what it reads, and what it keeps across its
+/// records.
+struct Batch<'a> {
+    /// The buffer's vertices, where its execute data places them.
+    vertices: &'a [u8],
+    /// The vertices its triangles name, as `PROCESSVERTICES` placed them.
+    pool: Vec<Vertex>,
+    states: &'a mut BTreeMap<u32, u32>,
+    /// The states as the next triangle reads them; `None` once one is set.
+    resolved: Option<States>,
+    textures: &'a [Copied],
+    depth: Option<Copied>,
+    format: Format,
+    drawn: u32,
+}
+
+impl Batch<'_> {
+    fn met(&mut self, met: Met, target: Option<&mut Plane<'_>>) {
+        match met {
+            Met::State(number, value) => {
+                self.states.insert(number, value);
+                self.resolved = None;
+            }
+            Met::Process(process) => self.process(process),
+            Met::Triangle([first, second, third, _]) => {
+                if let Some(target) = target {
+                    self.triangle([first, second, third], target);
+                }
+            }
+        }
+    }
+
+    /// A `PROCESSVERTICES` copy: its vertices into the pool, from its start
+    /// to its destination; any other operation places none.
+    fn process(&mut self, process: Process) {
+        if process.flags & D3DPROCESSVERTICES_OPMASK != D3DPROCESSVERTICES_COPY {
+            return;
+        }
+        let count = usize::try_from(process.count).unwrap_or(usize::MAX);
+        let (start, dest) = (usize::from(process.start), usize::from(process.dest));
+        let size = TLVERTEX_BYTES as usize;
+        for at in 0..count.min(self.pool.len().saturating_sub(dest)) {
+            let from = (start + at) * size;
+            if let Some(vertex) = self.vertices.get(from..).and_then(Vertex::read) {
+                self.pool[dest + at] = vertex;
+            }
+        }
+    }
+
+    fn triangle(&mut self, corners: [u16; 3], target: &mut Plane<'_>) {
+        let set = &*self.states;
+        let states = *self
+            .resolved
+            .get_or_insert_with(|| States::read(|number| set.get(&number).copied()));
+        let pool = &self.pool;
+        let [Some(a), Some(b), Some(c)] = corners.map(|at| pool.get(usize::from(at)).copied())
+        else {
+            return;
+        };
+        let copied = self
+            .textures
+            .iter()
+            .find(|copied| states.texture != 0 && copied.handle == states.texture);
+        let image = copied.map(|copied| Image {
+            shape: copied.shape,
+            pixels: &copied.pixels,
+            format: copied.format,
+        });
+        let depth = self.depth.as_mut().map(|copied| Plane {
+            shape: copied.shape,
+            pixels: &mut copied.pixels,
+        });
+        let mut canvas = Canvas {
+            target: target.again(),
+            format: self.format,
+            depth,
+            texture: image.as_ref(),
+        };
+        if raster::triangle(&mut canvas, &states, [a, b, c]) {
+            self.drawn = self.drawn.wrapping_add(1);
+        }
+    }
 }

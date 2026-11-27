@@ -7,8 +7,9 @@
 use core::cell::RefCell;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
+use std::collections::BTreeMap;
 
-use draw::easel::Easel;
+use draw::easel::{Buffer, Easel};
 use draw::page::Page;
 use draw_surfaces::com::Asked;
 use draw_surfaces::sdk::{
@@ -24,7 +25,7 @@ use crate::com::{
     BufferTable, Com, DeviceTable, Direct3DTable, Interface, TextureTable, ViewportTable,
     sdk_offset,
 };
-use crate::scene::{BUFFER, DEVICE, DEVICE_KIND, DIRECT3D, Scene, TEXTURE};
+use crate::scene::{BUFFER, DEVICE, DEVICE_KIND, DIRECT3D, Lender, Scene, TEXTURE};
 use crate::sdk::{
     BUFFER_BYTES, BUFFER_WORDS, BufferDesc, CLASS_E_NOAGGREGATION, D3D_OK, D3DERR_EXECUTE_FAILED,
     D3DERR_EXECUTE_LOCKED, D3DERR_EXECUTE_NOT_LOCKED, D3DERR_SCENE_IN_SCENE,
@@ -335,7 +336,7 @@ fn a_batch_runs_through_the_tables_and_its_states_stay_on_the_device() {
             [
                 "imp.call c=IDirect3DDevice::Execute a=2 v=0 by=draw-3d".to_owned(),
                 format!(
-                    "scene.execute v=4 i={:x} ops=triangle:1,staterender:1,processvertices:1,exit:1 t=2 s=1 stop=exit@{:x}",
+                    "scene.execute v=4 i={:x} ops=triangle:1,staterender:1,processvertices:1,exit:1 t=2 d=0 s=1 stop=exit@{:x}",
                     program.len(),
                     program.len() - 4
                 ),
@@ -526,5 +527,121 @@ fn every_slot_stands_at_its_sdk_offset_with_its_arguments() {
     slots!(TextureTable:
         query_interface 0x00 3, add_ref 0x04 1, release 0x08 1, initialize 0x0c 3,
         get_handle 0x10 3, palette_changed 0x14 3, load 0x18 2, unload 0x1c 1,
+    );
+}
+
+/// Pictures a test lends by number, one depth buffer attached to one.
+struct Pictures {
+    buffers: RefCell<BTreeMap<u32, Buffer>>,
+    /// The target, then the depth buffer attached to it.
+    attached: (u32, u32),
+}
+
+impl Lender for Pictures {
+    fn lend<T>(&self, surface: u32, run: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
+        self.buffers.borrow_mut().get_mut(&surface).map(run)
+    }
+
+    fn depth(&self, target: u32) -> Option<u32> {
+        (target == self.attached.0).then_some(self.attached.1)
+    }
+}
+
+/// A 16-bit picture's pixel at `x`, `y`.
+fn value(buffer: &Buffer, x: u32, y: u32) -> u16 {
+    let at = (y * buffer.pitch + x * 2) as usize;
+    u16::from_le_bytes([buffer.pixels[at], buffer.pixels[at + 1]])
+}
+
+/// A batch as a caller's code writes one, read through the scene: 4
+/// vertices copied to the pool's third place on, a texture's handle, decal,
+/// flat, no culling, one square in 2 triangles. The texture's one pixel is
+/// drawn where the square stands, right and bottom edges left out; its
+/// depth is written back to the buffer attached to the target, and `d`
+/// counts the 2 drawn.
+#[test]
+fn a_batch_draws_its_texture_on_the_device_surface_and_keeps_its_depth() {
+    let (target, depth, texture) = (1, 2, 3);
+    let mut buffers = BTreeMap::new();
+    for (id, side) in [(target, 8), (depth, 8), (texture, 1)] {
+        let picture = Buffer::sized_bits(side, side, false, 16).expect("a small picture");
+        buffers.insert(id, picture);
+    }
+    buffers.get_mut(&depth).expect("made").pixels.fill(0xff);
+    let green = 0x07e0_u16.to_le_bytes();
+    buffers.get_mut(&texture).expect("made").pixels[..2].copy_from_slice(&green);
+    let pictures = Pictures {
+        buffers: RefCell::new(buffers),
+        attached: (target, depth),
+    };
+    let scene = Scene::new(pictures);
+    let (_, device) = scene.query(Some(target), &DEVICE.0).expect("the device");
+    let (_, made) = scene
+        .query(Some(texture), &IID_IDIRECT3DTEXTURE)
+        .expect("a texture");
+    let (mut viewport, mut buffer, mut handle) = (0, 0, 0);
+    assert_eq!(scene.create_viewport(0, &mut viewport), D3D_OK);
+    assert_eq!(scene.add_viewport(device, viewport), D3D_OK);
+    let desc: BufferDesc = [0x14, 1, 0, 0x400, 0];
+    assert_eq!(
+        scene.create_execute_buffer(device, &desc, &mut buffer, 0),
+        D3D_OK
+    );
+    assert_eq!(scene.get_handle(made, device, &mut handle), D3D_OK);
+
+    let (near, one, half) = (0.25_f32.to_bits(), 1.0_f32.to_bits(), 0.5_f32.to_bits());
+    let corner = |x: f32, y: f32| [x.to_bits(), y.to_bits(), near, one, !0, 0, half, half];
+    let mut vertices: Vec<u32> = [(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)]
+        .into_iter()
+        .flat_map(|(x, y)| corner(x, y))
+        .collect();
+    vertices.resize(6 * 8, 0);
+    let mut program = instruction(D3DOP_PROCESSVERTICES, 16, &[&[2, 0x0002_0000, 4, 0]]);
+    program.extend(instruction(
+        D3DOP_STATERENDER,
+        8,
+        &[&[1, handle], &[21, 1], &[9, 1], &[22, 1]],
+    ));
+    program.extend(instruction(
+        D3DOP_TRIANGLE,
+        8,
+        &[&[0x0003_0002, 4], &[0x0004_0002, 5]],
+    ));
+    program.extend(instruction(D3DOP_EXIT, 0, &[]));
+    let vertex_bytes: Vec<u8> = vertices
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    scene
+        .with_buffer(buffer, |bytes| {
+            bytes[..vertex_bytes.len()].copy_from_slice(&vertex_bytes);
+            bytes[vertex_bytes.len()..vertex_bytes.len() + program.len()].copy_from_slice(&program);
+        })
+        .expect("invariant: the buffer is live");
+    let mut data: ExecuteData = [0; DATA_WORDS];
+    data[0] = 0x30;
+    data[2] = 6;
+    data[3] = u32::try_from(vertex_bytes.len()).expect("a small offset");
+    data[4] = u32::try_from(program.len()).expect("a small batch");
+    assert_eq!(scene.set_execute_data(buffer, &data), D3D_OK);
+
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = scene.execute(device, buffer, viewport, 2));
+    assert_eq!(answer, D3D_OK);
+    assert!(lines[1].contains(" t=2 d=2 s=4 "), "{}", lines[1]);
+    let buffers = scene.lender().buffers.borrow();
+    let (drawn, depths) = (&buffers[&target], &buffers[&depth]);
+    for (x, y) in [(2, 2), (5, 2), (5, 5), (2, 5), (3, 4)] {
+        assert_eq!(value(drawn, x, y), 0x07e0, "inside at {x}, {y}");
+        assert_eq!(value(depths, x, y), 16384, "the depth at {x}, {y}");
+    }
+    for (x, y) in [(1, 1), (6, 2), (2, 6), (6, 6)] {
+        assert_eq!(value(drawn, x, y), 0, "outside at {x}, {y}");
+        assert_eq!(value(depths, x, y), 0xffff);
+    }
+    assert_eq!(
+        value(&buffers[&texture], 0, 0),
+        0x07e0,
+        "the texture untouched"
     );
 }
