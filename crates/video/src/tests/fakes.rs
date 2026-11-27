@@ -161,6 +161,12 @@ pub(super) fn read_handle(handle: *const Handle) -> (u32, u32, u32, u32, [u8; PA
     }
 }
 
+/// The frame number, read through the pointer as a caller reads it.
+pub(super) fn read_frame(handle: *const Handle) -> u32 {
+    // SAFETY: a handle `smack_open` answered and no close has taken.
+    unsafe { (*handle).frame }
+}
+
 /// The 4 rectangle fields, read through the pointer as a caller reads them.
 pub(super) fn read_rect(handle: *const Handle) -> [u32; 4] {
     // SAFETY: a handle `smack_open` answered and no close has taken.

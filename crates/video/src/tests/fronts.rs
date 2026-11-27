@@ -3,7 +3,9 @@
 use std::ptr;
 
 use super::clips::{long_clip, painting_clip, track_clip};
-use super::fakes::{Buffer, Mute, direct, holding, holding_with, read_handle, read_rect};
+use super::fakes::{
+    Buffer, Mute, direct, holding, holding_with, read_frame, read_handle, read_rect,
+};
 use super::test_log::debug_lines;
 use crate::{Choices, GotoBase, Handle, Place, VoidBlocks};
 
@@ -415,4 +417,35 @@ fn all_10_names_read_by_video() {
             "{name} in {calls:?}"
         );
     }
+}
+
+/// The frame number stands where the cursor stands: 0 at open, the frame just
+/// painted between a paint and the next move, the frame count past the last,
+/// and the frame landed on at a goto. A caller that stops when the frame count
+/// less it is 1 stops after painting the last frame.
+#[test]
+fn the_frame_number_follows_the_cursor() {
+    let bytes = painting_clip();
+    let frames = direct(&bytes).len();
+    let mut videos = holding(&bytes, 0, Choices::default());
+    let mut buffer = Buffer::new(SCREEN);
+    let handle = videos.smack_open(b"a.smk", 0, 0);
+    buffer.name_to(&mut videos, handle);
+    assert_eq!(read_frame(handle), 0);
+    let mut painted = 0;
+    loop {
+        videos.smack_do_frame(handle);
+        painted += 1;
+        assert_eq!(read_frame(handle) as usize, painted - 1);
+        if read_handle(handle).2 - read_frame(handle) == 1 {
+            break;
+        }
+        videos.smack_next_frame(handle);
+    }
+    assert_eq!(painted, frames);
+    videos.smack_next_frame(handle);
+    videos.smack_next_frame(handle);
+    assert_eq!(read_frame(handle) as usize, frames);
+    videos.smack_goto(handle, 2);
+    assert_eq!(read_frame(handle), 1);
 }

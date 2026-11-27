@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The block a caller reads through the pointer `smack_open` gave it. The first
-//! three fields sit where the clip's own header holds them; the four rectangle
-//! fields where copies of RAD's SDK header place them.
+//! three fields sit where the clip's own header holds them; the frame number and
+//! the four rectangle fields where copies of RAD's SDK header place them.
 use core::mem::offset_of;
 
 /// A palette's bytes: red, green and blue an entry, 256 entries.
 pub const PALETTE_BYTES: usize = 768;
 
-/// What a caller reads back: 9 fields at fixed offsets, the rest reserved.
+/// What a caller reads back: 10 fields at fixed offsets, the rest reserved.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Handle {
@@ -23,7 +23,14 @@ pub struct Handle {
     pub palette_changed: u32,
     /// `+0x6c`: the palette as it now stands.
     pub palette: [u8; PALETTE_BYTES],
-    reserved_tail: [u8; 0x14],
+    reserved_tail: [u8; 0x8],
+    /// `+0x374`: the frame `smack_do_frame` paints next, from 0, as the cursor
+    /// stands: 0 at open, one on at each `smack_next_frame`, stopping at the
+    /// frame count, and the frame landed on at a `smack_goto`. Read between a
+    /// paint and the next move, it is the frame just painted, so a caller that
+    /// stops when the frame count less it is 1 stops after the last frame.
+    pub frame: u32,
+    reserved_sizes: [u8; 0x8],
     /// `+0x380`: the left edge of the rectangle `smack_to_buffer_rect` last
     /// answered, in the clip's pixels.
     pub rect_left: u32,
@@ -41,6 +48,7 @@ const _: () = {
     assert!(offset_of!(Handle, frames) == 0xc);
     assert!(offset_of!(Handle, palette_changed) == 0x68);
     assert!(offset_of!(Handle, palette) == 0x6c);
+    assert!(offset_of!(Handle, frame) == 0x374);
     assert!(offset_of!(Handle, rect_left) == 0x380);
     assert!(offset_of!(Handle, rect_top) == 0x384);
     assert!(offset_of!(Handle, rect_width) == 0x388);
@@ -58,7 +66,9 @@ impl Handle {
             reserved_middle: [0; 0x58],
             palette_changed: 0,
             palette: [0; PALETTE_BYTES],
-            reserved_tail: [0; 0x14],
+            reserved_tail: [0; 0x8],
+            frame: 0,
+            reserved_sizes: [0; 0x8],
             rect_left: 0,
             rect_top: 0,
             rect_width: 0,

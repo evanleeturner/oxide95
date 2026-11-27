@@ -468,7 +468,10 @@ impl<C: Clock, B: ClipBytes, S: SoundDoor> Videos<C, B, S> {
     pub fn smack_next_frame(&mut self, handle: *const Handle) {
         match self.find(handle) {
             None => refuse(NEXT_FRAME, UNKNOWN_HANDLE),
-            Some(one) => one.cursor = (one.cursor + 1).min(one.handle.frames),
+            Some(one) => {
+                one.cursor = (one.cursor + 1).min(one.handle.frames);
+                one.handle.frame = one.cursor;
+            }
         }
         line(NEXT_FRAME, &[address(handle)], None);
     }
@@ -484,6 +487,7 @@ impl<C: Clock, B: ClipBytes, S: SoundDoor> Videos<C, B, S> {
                 None => refuse(GOTO, BAD_FRAME),
                 Some(at) => {
                     one.cursor = at;
+                    one.handle.frame = at;
                     one.painted = None;
                     one.whole_next = true;
                     one.anchor_us = now_us;
