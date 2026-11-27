@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 24 fronts: one file's window and message calls over its program's
+//! The 29 fronts: one file's window and message calls over its program's
 //! [`Desk`], each answering in the file's numbers with one `imp.call`
 //! line. A procedure is the program's code: a front that calls one is
 //! handed the caller, which runs it by its address.
@@ -544,6 +544,38 @@ impl<'d, S: Screen> Front<'d, S> {
     /// file, the launcher.
     #[must_use]
     pub fn show_window(&self, window: u32, command: i32) -> u32 {
+        let answer = u32::from(self.show(window, command).is_some_and(|before| before));
+        self.line(
+            self.file.calls.show_window,
+            &[window, bits(command)],
+            &[],
+            &[],
+            answer,
+        );
+        answer
+    }
+
+    /// `ShowWindowAsync`: 1, the command started, as [`Self::show_window`]
+    /// does it; 0 for a window not here. The desk has one thread, so the
+    /// command is done before the answer, not posted to the window's.
+    /// Callers: the game file.
+    #[must_use]
+    pub fn show_window_async(&self, window: u32, command: i32) -> u32 {
+        let answer = u32::from(self.show(window, command).is_some());
+        self.line(
+            self.file.calls.show_window_async,
+            &[window, bits(command)],
+            &[],
+            &[],
+            answer,
+        );
+        answer
+    }
+
+    /// Shows or hides `window` as `command` says, the focus moved and the
+    /// back told; whether it was shown before, `None` for a window not
+    /// here.
+    fn show(&self, window: u32, command: i32) -> Option<bool> {
         let shown = command != SW_HIDE;
         let mut state = self.desk.state();
         let before = state.window_mut(window).map(|row| {
@@ -571,11 +603,27 @@ impl<'d, S: Screen> Front<'d, S> {
         if let Some((_, rect)) = before {
             self.desk.screen().place(window, rect, shown);
         }
-        let answer = u32::from(before.is_some_and(|(before, _)| before));
+        before.map(|(before, _)| before)
+    }
+
+    /// `SetWindowTextA`: 1, the window's title now `text`, as
+    /// [`Self::find_window`] reads it; 0 for a window not here. No
+    /// `WM_SETTEXT` is sent: the title is set as `DefWindowProcA` would set
+    /// it, a procedure's own answer to the message never asked. Callers:
+    /// the game file.
+    #[must_use]
+    pub fn set_window_text(&self, window: u32, text: &[u8]) -> u32 {
+        let answer = {
+            let mut state = self.desk.state();
+            state.window_mut(window).map_or(0, |row| {
+                row.title = text.to_vec();
+                1
+            })
+        };
         self.line(
-            self.file.calls.show_window,
-            &[window, bits(command)],
-            &[],
+            self.file.calls.set_window_text,
+            &[window],
+            text,
             &[],
             answer,
         );
@@ -1116,6 +1164,23 @@ impl<'d, S: Screen> Front<'d, S> {
     /// waits. Callers: the shell, the game file.
     #[must_use]
     pub fn peek_message(&self, window: u32, first: u32, last: u32, remove: u32) -> Option<Message> {
+        let found = self.take(window, first, last, remove);
+        let wrote = found.map(|message| message.fields()).unwrap_or_default();
+        let shown = if found.is_some() { &wrote[..] } else { &[] };
+        let answer = u32::from(found.is_some());
+        self.line(
+            self.file.calls.peek_message,
+            &[window, first, last, remove],
+            &[],
+            shown,
+            answer,
+        );
+        found
+    }
+
+    /// The back pumped, then the message a peek of `window`, `first` to
+    /// `last` and `remove` answers, its time kept as the last message's.
+    fn take(&self, window: u32, first: u32, last: u32, remove: u32) -> Option<Message> {
         self.desk.pump();
         let mut state = self.desk.state();
         let at = state.queue.iter().position(|queued| {
@@ -1140,18 +1205,29 @@ impl<'d, S: Screen> Front<'d, S> {
         if let Some(message) = found {
             state.time = message.time;
         }
-        drop(state);
+        found
+    }
+
+    /// `GetMessageA`: the message a `PeekMessageA` with `PM_REMOVE` takes,
+    /// a waiting paint left waiting, and its answer: 0 for `WM_QUIT`, 1 for
+    /// any other. A page cannot wait, so with none waiting the answer is
+    /// -1, Windows' error, and nothing is written: a caller that peeks
+    /// first, as the game file's loops do, never meets the wall. Callers:
+    /// the game file.
+    #[must_use]
+    pub fn get_message(&self, window: u32, first: u32, last: u32) -> (u32, Option<Message>) {
+        let found = self.take(window, first, last, PM_REMOVE);
+        let answer = found.map_or(u32::MAX, |message| u32::from(message.message != WM_QUIT));
         let wrote = found.map(|message| message.fields()).unwrap_or_default();
         let shown = if found.is_some() { &wrote[..] } else { &[] };
-        let answer = u32::from(found.is_some());
         self.line(
-            self.file.calls.peek_message,
-            &[window, first, last, remove],
+            self.file.calls.get_message,
+            &[window, first, last],
             &[],
             shown,
             answer,
         );
-        found
+        (answer, found)
     }
 
     /// `WaitMessage`: the back pumped, then 1 at once; a page cannot wait,

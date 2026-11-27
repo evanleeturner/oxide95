@@ -11,31 +11,33 @@
 //! Windows type. The backs: a page's, `page::Page`; a host's, through
 //! winit, `native::Native`. On the Win32 target, `user32`: no desk at all,
 //! each front the real `USER32`'s call, its windows and queue Wine's own.
-//! `GetUpdateRect` and `UpdateWindow` have the desk's front alone: their
-//! `user32` fronts come with their first measured run under Wine.
+//! `GetUpdateRect`, `UpdateWindow`, `GetMessageA`, `ShowWindowAsync` and
+//! `SetWindowTextA` have the desk's front alone: their `user32` fronts come
+//! with their first measured run under Wine.
 //!
 //! The fit a picture is shown at on a larger surface, [`Fit`], is this
 //! crate's: the drawing crate shows its picture by it, and a host's back
 //! places the pointer by the same rule, through [`PointerFit`].
 //!
-//! The 26 fronts, in [`front::Front`]: windows `RegisterClassA`,
+//! The 29 fronts, in [`front::Front`]: windows `RegisterClassA`,
 //! `CreateWindowExA`, `DestroyWindow`, `FindWindowA`, `LoadIconA`,
-//! `ShowWindow`, `SetWindowPos`, `AdjustWindowRect`, `GetWindowRect`,
-//! `GetWindowLongA`, `SetWindowLongA`, `ClientToScreen`,
-//! `ScreenToClient`, `SetFocus` and `GetSystemMetrics`; messages
-//! `DefWindowProcA`, `PeekMessageA`, `WaitMessage`, `TranslateMessage`,
-//! `DispatchMessageA`, `SendMessageA`, `PostMessageA`, `PostQuitMessage`,
-//! `GetMessageTime`, `GetUpdateRect` and `UpdateWindow`. Each front's doc names its callers by file: the
-//! shell, the game file, the launcher; a game's rows crate names the
-//! files.
+//! `ShowWindow`, `ShowWindowAsync`, `SetWindowTextA`, `SetWindowPos`,
+//! `AdjustWindowRect`, `GetWindowRect`, `GetWindowLongA`, `SetWindowLongA`,
+//! `ClientToScreen`, `ScreenToClient`, `SetFocus` and `GetSystemMetrics`;
+//! messages `DefWindowProcA`, `PeekMessageA`, `GetMessageA`, `WaitMessage`,
+//! `TranslateMessage`, `DispatchMessageA`, `SendMessageA`, `PostMessageA`,
+//! `PostQuitMessage`, `GetMessageTime`, `GetUpdateRect` and `UpdateWindow`.
+//! Each front's doc names its callers by file: the shell, the game file,
+//! the launcher; a game's rows crate names the files.
 //!
-//! Six names a game imports that no row serves yet have no front, as the
+//! Three names a game imports that no row serves yet have no front, as the
 //! registry's `RegCreateKeyA`: each comes with its first measured caller.
-//! `GetForegroundWindow`, `GetMessageA`, `SetForegroundWindow`,
-//! `SetRect`, `SetWindowTextA` and `ShowWindowAsync`. `GetMessageA`
-//! blocks until a message comes, which a page's own thread cannot do; a
-//! Worker can wait between turns, as `web-shell` shows, so where its loop
-//! turns is named when its caller is cut.
+//! `GetForegroundWindow`, `SetForegroundWindow` and `SetRect`.
+//! `GetMessageA` blocks until a message comes, which a page's own thread
+//! cannot do; its front answers the one waiting, and -1 when none waits, a
+//! wall a caller that peeks first never meets. A Worker can wait
+//! between turns, as `web-shell` shows, so a caller that blocks names where
+//! its loop turns when it is cut.
 //!
 //! Each call writes one `imp.call` line: `c` the row's name, `a` the
 //! call's numbers, `s` the name or title it was given, `o` what it wrote,

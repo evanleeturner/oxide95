@@ -19,6 +19,8 @@ static CALLS: Calls = Calls {
     find_window: "USER32!FindWindowA",
     load_icon: "USER32!LoadIconA",
     show_window: "USER32!ShowWindow",
+    show_window_async: "USER32!ShowWindowAsync",
+    set_window_text: "USER32!SetWindowTextA",
     set_window_pos: "USER32!SetWindowPos",
     adjust_window_rect: "USER32!AdjustWindowRect",
     get_window_rect: "USER32!GetWindowRect",
@@ -30,6 +32,7 @@ static CALLS: Calls = Calls {
     get_system_metrics: "USER32!GetSystemMetrics",
     def_window_proc: "USER32!DefWindowProcA",
     peek_message: "USER32!PeekMessageA",
+    get_message: "USER32!GetMessageA",
     wait_message: "USER32!WaitMessage",
     translate_message: "USER32!TranslateMessage",
     dispatch_message: "USER32!DispatchMessageA",
@@ -779,6 +782,122 @@ fn post_quit_leaves_wm_quit_with_its_code() {
         quit.map(|quit| (quit.window, quit.message, quit.w)),
         Some((0, WM_QUIT, 3))
     );
+}
+
+/// `GetMessageA` as its first caller turns it: a peek without `PM_REMOVE`
+/// finds a message, then `GetMessageA` takes that one, answering 1, and
+/// `WM_QUIT` with its code, answering 0. With none waiting it answers -1
+/// and writes nothing, a page having no way to wait.
+#[test]
+fn get_message_takes_what_a_peek_found_and_answers_0_for_quit() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    desk.screen().frame(0x64);
+    assert_eq!(front.post_message(0, WM_USER, 1, 2), 1);
+    front.post_quit_message(5);
+    let mut taken = Vec::new();
+    let lines = debug_lines(|| {
+        for _ in 0..2 {
+            assert!(front.peek_message(0, 0, 0, 0).is_some());
+            taken.push(front.get_message(0, 0, 0));
+        }
+    });
+    let user = Message {
+        message: WM_USER,
+        w: 1,
+        l: 2,
+        time: 0x64,
+        ..Message::default()
+    };
+    let quit = Message {
+        message: WM_QUIT,
+        w: 5,
+        l: 0,
+        ..user
+    };
+    assert_eq!(taken, [(1, Some(user)), (0, Some(quit))]);
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!PeekMessageA a=0,0,0,0 o=0,400,1,2,64,0,0 v=1 by=window",
+            "imp.call c=USER32!GetMessageA a=0,0,0 o=0,400,1,2,64,0,0 v=1 by=window",
+            "imp.call c=USER32!PeekMessageA a=0,0,0,0 o=0,12,5,0,64,0,0 v=1 by=window",
+            "imp.call c=USER32!GetMessageA a=0,0,0 o=0,12,5,0,64,0,0 v=0 by=window",
+        ]
+    );
+    let mut none = (0, None);
+    let lines = debug_lines(|| none = front.get_message(0, 0, 0));
+    assert_eq!(none, (u32::MAX, None));
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("imp.call c=USER32!GetMessageA a=0,0,0 v="));
+}
+
+/// `GetMessageA` takes a waiting paint as a peek answers it and leaves it
+/// waiting, as Windows does until the paint is ended.
+#[test]
+fn get_message_leaves_a_paint_waiting() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    for _ in 0..2 {
+        let (answer, taken) = front.get_message(0, 0, 0);
+        assert_eq!(answer, 1);
+        assert_eq!(
+            taken.map(|taken| (taken.window, taken.message)),
+            Some((handle, WM_PAINT))
+        );
+    }
+    assert_eq!(front.def_window_proc(handle, WM_PAINT, 0, 0), 0);
+    assert_eq!(front.get_message(0, 0, 0), (u32::MAX, None));
+}
+
+/// `ShowWindowAsync` shows a hidden window at once, answering 1 that the
+/// command started, not whether it was shown before; 0 for a window not
+/// here.
+#[test]
+fn show_window_async_shows_at_once_and_answers_1() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let _ = window(&front);
+    let hidden = made(&front, 0x8000_0000, [0, 0, 0x280, 0x1e0]);
+    assert_eq!(
+        desk.state().window(hidden).map(|row| row.shown),
+        Some(false)
+    );
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.show_window_async(hidden, 9));
+    assert_eq!(answer, 1);
+    assert_eq!(desk.state().window(hidden).map(|row| row.shown), Some(true));
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=USER32!ShowWindowAsync a={hidden:x},9 v=1 by=window"
+        )]
+    );
+    assert_eq!(front.show_window_async(hidden, 9), 1);
+    assert_eq!(front.show_window_async(hidden + 4, 9), 0);
+}
+
+/// `SetWindowTextA` changes the title `FindWindowA` matches; 0 for a window
+/// not here.
+#[test]
+fn set_window_text_renames_what_find_window_reads() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    assert_eq!(front.find_window(None, Some(&b"Test"[..])), handle);
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.set_window_text(handle, b"Gone"));
+    assert_eq!(answer, 1);
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=USER32!SetWindowTextA a={handle:x} s=Gone v=1 by=window"
+        )]
+    );
+    assert_eq!(front.find_window(None, Some(&b"Test"[..])), 0);
+    assert_eq!(front.find_window(None, Some(&b"Gone"[..])), handle);
+    assert_eq!(front.set_window_text(handle + 4, b"Gone"), 0);
 }
 
 /// A timer's message names no window and holds its procedure in `l`: USER32

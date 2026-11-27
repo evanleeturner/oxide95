@@ -28,7 +28,7 @@
 //! The remap rows, [`remap`], name each chord a browser keeps from a page
 //! and the chord the page reads in its place.
 //!
-//! Names a game imports that no row serves yet have no front, as 6 names in
+//! Names a game imports that no row serves yet have no front, as 3 names in
 //! `window`: each comes with its first measured caller. DINPUT's
 //! `DirectInputCreateA` and the 7 methods of its interface and
 //! device: `CreateDevice`, `SetProperty`, `Acquire`, `GetDeviceState`,
