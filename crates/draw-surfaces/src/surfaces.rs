@@ -26,10 +26,18 @@ use crate::sdk::{
     DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
     DESC_FORMAT_ALPHA, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN,
     DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
-    DESC_WIDTH, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
-    Z_BITS,
+    DESC_WIDTH, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_BYTES, FORMAT_WORDS, GREEN_565, RED_565,
+    SRCCOPY, Z_BITS,
 };
 use crate::table::Row;
+
+/// What `GetMonitorFrequency` answers, in Hz: no screen here has a rate, so
+/// one fixed rate.
+pub const MONITOR_HZ: u32 = 60;
+/// The video memory `IDirectDraw2::GetAvailableVidMem` counts, in bytes: no
+/// card is here, so a fixed 4 MiB, a 1997 card's, and a program sizing its
+/// textures by it sizes them for the cards it was written for.
+pub const VIDEO_MEMORY: u32 = 0x40_0000;
 
 /// A palette's entries a `draw.table` line, the layer's.
 const TABLE_LINE: u32 = 16;
@@ -106,6 +114,8 @@ struct State {
     surfaces: BTreeMap<u32, Surface>,
     /// Each palette's handle and its count; an attached one is counted, as COM's.
     palettes: BTreeMap<u32, u32>,
+    /// What the last `GetVerticalBlankStatus` answered: in the blank or not.
+    blank: bool,
 }
 
 /// A whole picture's area, or `rect` as Windows holds one: right and bottom
@@ -160,6 +170,31 @@ fn rect_words(rect: Option<[i32; 4]>) -> [u32; 4] {
         .map(|edge| u32::from_ne_bytes(edge.to_ne_bytes()))
 }
 
+/// Writes a colour surface's `DDPIXELFORMAT` over `format`'s first
+/// [`FORMAT_WORDS`]: the size, the flags and the bits, and at 16 bits the 4
+/// masks. `dwFourCC`, and the masks at 8 bits, are left as the caller had
+/// them. What `GetSurfaceDesc` writes from `DESC_FORMAT_SIZE` and
+/// `GetPixelFormat` writes whole.
+fn write_format(format: &mut [u32], bits: u32, masks: Masks) {
+    let at = |field: usize| field - DESC_FORMAT_SIZE;
+    format[0] = FORMAT_BYTES;
+    if bits == 16 {
+        let alpha = if masks.alpha == 0 {
+            0
+        } else {
+            DDPF_ALPHAPIXELS
+        };
+        format[at(DESC_FORMAT_FLAGS)] = DDPF_RGB | alpha;
+        format[at(DESC_FORMAT_RED)] = masks.red;
+        format[at(DESC_FORMAT_GREEN)] = masks.green;
+        format[at(DESC_FORMAT_BLUE)] = masks.blue;
+        format[at(DESC_FORMAT_ALPHA)] = masks.alpha;
+    } else {
+        format[at(DESC_FORMAT_FLAGS)] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
+    }
+    format[at(DESC_FORMAT_BITS)] = bits;
+}
+
 /// One program's `DirectDraw` object, over its easel and its windows.
 pub struct Surfaces<'e, B, W> {
     row: &'static Row,
@@ -180,6 +215,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
                 refs: 0,
                 surfaces: BTreeMap::new(),
                 palettes: BTreeMap::new(),
+                blank: false,
             }),
         }
     }
@@ -190,7 +226,9 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let (a, o) = (Numbers(arguments), Numbers(wrote));
         let v = oxide_trace::__shown!(answer);
         self.desk.quiet(|| {
-            if !wrote.is_empty() {
+            if !wrote.is_empty() && arguments.is_empty() {
+                log::debug!(c = call, o:% = o, v:% = v, by = "draw-surfaces"; "imp.call");
+            } else if !wrote.is_empty() {
                 log::debug!(c = call, a:% = a, o:% = o, v:% = v, by = "draw-surfaces"; "imp.call");
             } else if arguments.is_empty() {
                 log::debug!(c = call, v:% = v, by = "draw-surfaces"; "imp.call");
@@ -428,6 +466,17 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// nothing back.
     #[must_use]
     pub fn release(&self) -> u32 {
+        self.release_as("IDirectDraw::Release")
+    }
+
+    /// `IDirectDraw2`'s `Release`: the object's own, one count for both
+    /// tables, its line named for the table it came through.
+    #[must_use]
+    pub fn release_direct_draw2(&self) -> u32 {
+        self.release_as("IDirectDraw2::Release")
+    }
+
+    fn release_as(&self, call: &str) -> u32 {
         let left = {
             let mut state = self.state.borrow_mut();
             state.refs = state.refs.saturating_sub(1);
@@ -447,7 +496,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
                 self.easel.delete_object(palette);
             }
         }
-        self.line("IDirectDraw::Release", &[], &[], left);
+        self.line(call, &[], &[], left);
         left
     }
 
@@ -504,6 +553,91 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     #[must_use]
     pub fn restore_display_mode(&self) -> u32 {
         self.line("IDirectDraw::RestoreDisplayMode", &[], &[], DD_OK);
+        DD_OK
+    }
+
+    /// `FlipToGDISurface`: 0. The primary is `draw`'s screen, the one GDI
+    /// draws on, so the screen GDI sees already shows. Its callers, before a
+    /// message box and at shutdown, read nothing back.
+    #[must_use]
+    pub fn flip_to_gdi_surface(&self) -> u32 {
+        self.line("IDirectDraw::FlipToGDISurface", &[], &[], DD_OK);
+        DD_OK
+    }
+
+    /// `GetMonitorFrequency`: 0 and `out` [`MONITOR_HZ`]. A caller paces its
+    /// frames by it; with an error it times blanks instead.
+    #[must_use]
+    pub fn get_monitor_frequency(&self, out: &mut u32) -> u32 {
+        *out = MONITOR_HZ;
+        self.line(
+            "IDirectDraw::GetMonitorFrequency",
+            &[],
+            &[MONITOR_HZ],
+            DD_OK,
+        );
+        DD_OK
+    }
+
+    /// `GetVerticalBlankStatus`: 0 and `out` 1 in the blank, 0 out of it. No
+    /// screen here has a beam, so the flag turns at each call, in the blank
+    /// first. A caller that waits out one blank and then waits for the next
+    /// meets each in one call; a flag that never turned would hold it for ever.
+    #[must_use]
+    pub fn get_vertical_blank_status(&self, out: &mut u32) -> u32 {
+        let blank = {
+            let mut state = self.state.borrow_mut();
+            state.blank = !state.blank;
+            state.blank
+        };
+        *out = u32::from(blank);
+        self.line("IDirectDraw::GetVerticalBlankStatus", &[], &[*out], DD_OK);
+        DD_OK
+    }
+
+    /// The object's `QueryInterface` for `IID_IDirectDraw2`, `iid` its 4
+    /// words: 0 and the object's count one more, the second table's
+    /// `Release` taking it back. That table is the object's, but for its
+    /// `SetDisplayMode`, which takes a rate and flags, and its added
+    /// `GetAvailableVidMem`.
+    #[must_use]
+    pub fn query_direct_draw2(&self, iid: [u32; 4]) -> u32 {
+        let refs = {
+            let mut state = self.state.borrow_mut();
+            state.refs = state.refs.saturating_add(1);
+            state.refs
+        };
+        self.line("IDirectDraw::QueryInterface", &iid, &[refs], DD_OK);
+        DD_OK
+    }
+
+    /// `IDirectDraw2::GetAvailableVidMem`: 0, `total` [`VIDEO_MEMORY`] less the
+    /// screen's bytes and `free` the same, as Wine counts the screen out of
+    /// both; the surfaces made are not counted out of `free`. Either word may
+    /// be null; `DDERR_INVALIDPARAMS` for both. `caps`, a `DDSCAPS`, is shown
+    /// and not read: one memory serves every kind.
+    #[must_use]
+    pub fn get_available_vid_mem(
+        &self,
+        caps: u32,
+        total: Option<&mut u32>,
+        free: Option<&mut u32>,
+    ) -> u32 {
+        let call = "IDirectDraw2::GetAvailableVidMem";
+        if total.is_none() && free.is_none() {
+            self.line(call, &[caps], &[], DDERR_INVALIDPARAMS);
+            return DDERR_INVALIDPARAMS;
+        }
+        let screen = self
+            .lend(Pixels::Screen, |buffer| {
+                buffer.pitch.saturating_mul(buffer.height)
+            })
+            .unwrap_or(0);
+        let left = VIDEO_MEMORY.saturating_sub(screen);
+        for word in [total, free].into_iter().flatten() {
+            *word = left;
+        }
+        self.line(call, &[caps], &[left, left], DD_OK);
         DD_OK
     }
 
@@ -696,25 +830,41 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         if depth {
             desc[DESC_Z_DEPTH] = bits;
         } else {
-            desc[DESC_FORMAT_SIZE] = FORMAT_BYTES;
-            if bits == 16 {
-                let alpha = if masks.alpha == 0 {
-                    0
-                } else {
-                    DDPF_ALPHAPIXELS
-                };
-                desc[DESC_FORMAT_FLAGS] = DDPF_RGB | alpha;
-                desc[DESC_FORMAT_RED] = masks.red;
-                desc[DESC_FORMAT_GREEN] = masks.green;
-                desc[DESC_FORMAT_BLUE] = masks.blue;
-                desc[DESC_FORMAT_ALPHA] = masks.alpha;
-            } else {
-                desc[DESC_FORMAT_FLAGS] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
-            }
-            desc[DESC_FORMAT_BITS] = bits;
+            write_format(&mut desc[DESC_FORMAT_SIZE..], bits, masks);
         }
         desc[DESC_CAPS] = caps;
         self.line(call, &[surface], &[width, height, pitch, caps], DD_OK);
+        DD_OK
+    }
+
+    /// `GetPixelFormat`: 0 and `format` the surface's `DDPIXELFORMAT`, the
+    /// words its `GetSurfaceDesc` writes. `dwSize` is not read: Wine copies
+    /// by it, and a caller hands the whole record. `DDERR_UNSUPPORTED` for a
+    /// depth buffer, whose format no measured caller asks;
+    /// `DDERR_INVALIDOBJECT` for no such surface. A movie player reads the
+    /// bits and the masks.
+    #[must_use]
+    pub fn get_pixel_format(&self, surface: u32, format: &mut [u32; FORMAT_WORDS]) -> u32 {
+        let call = "IDirectDrawSurface::GetPixelFormat";
+        let kept = {
+            let state = self.state.borrow();
+            let kept = state.surfaces.get(&surface);
+            kept.map(|kept| (kept.pixels, kept.masks, kept.caps))
+        };
+        let shape = kept.and_then(|(pixels, masks, caps)| {
+            Some((self.lend(pixels, |buffer| buffer.bits)?, masks, caps))
+        });
+        let Some((bits, masks, caps)) = shape else {
+            self.line(call, &[surface], &[], DDERR_INVALIDOBJECT);
+            return DDERR_INVALIDOBJECT;
+        };
+        if caps & DDSCAPS_ZBUFFER != 0 {
+            self.line(call, &[surface], &[], DDERR_UNSUPPORTED);
+            return DDERR_UNSUPPORTED;
+        }
+        write_format(format, bits, masks);
+        let flags = format[DESC_FORMAT_FLAGS - DESC_FORMAT_SIZE];
+        self.line(call, &[surface], &[flags, bits], DD_OK);
         DD_OK
     }
 

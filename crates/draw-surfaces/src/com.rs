@@ -10,10 +10,12 @@
 //! [`Com::direct_draw_create`] is where a target's exported `DirectDrawCreate`
 //! lands. A [`Com`] lives as long as the program, hence its `'static`.
 //!
-//! The object's and a surface's `QueryInterface` are absent until a program
-//! hands a [`Query`] ([`Com::with_query`]): another stand-in's, which serves
-//! the interfaces it makes (Direct3D's, `draw-3d`'s) and leaves the others
-//! to this crate's `E_NOINTERFACE`.
+//! The object's `QueryInterface` answers `IID_IDirectDraw2` itself, its
+//! second table ([`Object2Table`]). Otherwise the object's and a surface's
+//! `QueryInterface` are absent until a program hands a [`Query`]
+//! ([`Com::with_query`]): another stand-in's, which serves the interfaces it
+//! makes (Direct3D's, `draw-3d`'s) and leaves the others to this crate's
+//! `E_NOINTERFACE`.
 #![expect(
     unsafe_code,
     reason = "the seam a program's raw calls land on: each front reads its pointers"
@@ -30,15 +32,23 @@ use draw::front::Windows;
 
 use crate::sdk::{
     DD_OK, DDBLT_COLORFILL, DDBLT_DEPTHFILL, DDBLT_ROP, DDERR_INVALIDPARAMS, DDPCAPS_8BIT,
-    DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN, Desc, FX_COLOUR, FX_ROP, FX_WORDS, PALETTE_ENTRIES,
+    DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN, Desc, FORMAT_WORDS, FX_COLOUR, FX_ROP, FX_WORDS,
+    IID_IDIRECTDRAW2, PALETTE_ENTRIES,
 };
 use crate::surfaces::Surfaces;
 
 const OBJECT: u8 = 0;
 const SURFACE: u8 = 1;
 const PALETTE: u8 = 2;
+/// The object again, through its `IDirectDraw2` table: one id, 0.
+const OBJECT2: u8 = 3;
 /// Each interface's SDK name, by its kind.
-const NAMES: [&str; 3] = ["IDirectDraw", "IDirectDrawSurface", "IDirectDrawPalette"];
+const NAMES: [&str; 4] = [
+    "IDirectDraw",
+    "IDirectDrawSurface",
+    "IDirectDrawPalette",
+    "IDirectDraw2",
+];
 
 /// A Windows `RECT`.
 type Rect = [i32; 4];
@@ -155,6 +165,7 @@ impl<B: Back + 'static, W: Windows + 'static> Com<B, W> {
         let table = match kind {
             OBJECT => core::ptr::from_ref(ObjectTable::<B, W>::STATIC).cast(),
             SURFACE => core::ptr::from_ref(SurfaceTable::<B, W>::STATIC).cast(),
+            OBJECT2 => core::ptr::from_ref(Object2Table::<B, W>::STATIC).cast(),
             _ => core::ptr::from_ref(PaletteTable::<B, W>::STATIC).cast(),
         };
         let mut made = self.made.borrow_mut();
@@ -292,27 +303,36 @@ pub struct ObjectTable<B: 'static, W: 'static> {
     pub release: Absent1<B, W>,
     pub compact: Absent1<B, W>,
     pub create_clipper: Absent4<B, W>,
-    pub create_palette:
-        unsafe extern "system" fn(This<B, W>, u32, *const u32, *mut This<B, W>, u32) -> u32,
-    pub create_surface:
-        unsafe extern "system" fn(This<B, W>, *const Desc, *mut This<B, W>, u32) -> u32,
+    pub create_palette: CreatePaletteFn<B, W>,
+    pub create_surface: CreateSurfaceFn<B, W>,
     pub duplicate_surface: Absent3<B, W>,
     pub enum_display_modes: Absent5<B, W>,
     pub enum_surfaces: Absent5<B, W>,
     pub flip_to_gdi_surface: Absent1<B, W>,
-    pub get_caps: unsafe extern "system" fn(This<B, W>, *mut [u32; 2], *mut [u32; 2]) -> u32,
+    pub get_caps: GetCapsFn<B, W>,
     pub get_display_mode: Absent2<B, W>,
     pub get_four_cc_codes: Absent3<B, W>,
     pub get_gdi_surface: Absent2<B, W>,
-    pub get_monitor_frequency: Absent2<B, W>,
+    pub get_monitor_frequency: WordFn<B, W>,
     pub get_scan_line: Absent2<B, W>,
-    pub get_vertical_blank_status: Absent2<B, W>,
+    pub get_vertical_blank_status: WordFn<B, W>,
     pub initialize: Absent2<B, W>,
     pub restore_display_mode: Absent1<B, W>,
     pub set_cooperative_level: Absent3<B, W>,
     pub set_display_mode: Absent4<B, W>,
     pub wait_for_vertical_blank: Absent3<B, W>,
 }
+
+/// `GetCaps`' slot: the driver's caps record, then the emulation's.
+type GetCapsFn<B, W> = unsafe extern "system" fn(This<B, W>, *mut [u32; 2], *mut [u32; 2]) -> u32;
+/// A slot that writes one word: `GetMonitorFrequency`'s, `GetVerticalBlankStatus`'s.
+type WordFn<B, W> = unsafe extern "system" fn(This<B, W>, *mut u32) -> u32;
+/// `CreatePalette`'s slot: the flags, the entries, the caller's word, `pUnkOuter`.
+type CreatePaletteFn<B, W> =
+    unsafe extern "system" fn(This<B, W>, u32, *const u32, *mut This<B, W>, u32) -> u32;
+/// `CreateSurface`'s slot: the description, the caller's word, `pUnkOuter`.
+type CreateSurfaceFn<B, W> =
+    unsafe extern "system" fn(This<B, W>, *const Desc, *mut This<B, W>, u32) -> u32;
 
 impl<B: Back + 'static, W: Windows + 'static> ObjectTable<B, W> {
     /// The table a program reads, promoted to live as long as the program.
@@ -328,19 +348,83 @@ impl<B: Back + 'static, W: Windows + 'static> ObjectTable<B, W> {
         duplicate_surface: stub!(absent3, OBJECT, ObjectTable, duplicate_surface),
         enum_display_modes: stub!(absent5, OBJECT, ObjectTable, enum_display_modes),
         enum_surfaces: stub!(absent5, OBJECT, ObjectTable, enum_surfaces),
-        flip_to_gdi_surface: stub!(absent1, OBJECT, ObjectTable, flip_to_gdi_surface),
+        flip_to_gdi_surface: object_flip_to_gdi_surface::<B, W>,
         get_caps: object_get_caps::<B, W>,
         get_display_mode: stub!(absent2, OBJECT, ObjectTable, get_display_mode),
         get_four_cc_codes: stub!(absent3, OBJECT, ObjectTable, get_four_cc_codes),
         get_gdi_surface: stub!(absent2, OBJECT, ObjectTable, get_gdi_surface),
-        get_monitor_frequency: stub!(absent2, OBJECT, ObjectTable, get_monitor_frequency),
+        get_monitor_frequency: object_get_monitor_frequency::<B, W>,
         get_scan_line: stub!(absent2, OBJECT, ObjectTable, get_scan_line),
-        get_vertical_blank_status: stub!(absent2, OBJECT, ObjectTable, get_vertical_blank_status),
+        get_vertical_blank_status: object_get_vertical_blank_status::<B, W>,
         initialize: stub!(absent2, OBJECT, ObjectTable, initialize),
         restore_display_mode: object_restore_display_mode::<B, W>,
         set_cooperative_level: object_set_cooperative_level::<B, W>,
         set_display_mode: object_set_display_mode::<B, W>,
         wait_for_vertical_blank: stub!(absent3, OBJECT, ObjectTable, wait_for_vertical_blank),
+    };
+}
+
+/// `IDirectDraw2`'s table: `ddraw.h`'s 24 in order. The object's 23, but
+/// `SetDisplayMode` takes a refresh rate and flags, and `GetAvailableVidMem`
+/// is added. Each served slot is the object's own front but those 3 and
+/// `Release`, whose line names this table.
+#[repr(C)]
+pub struct Object2Table<B: 'static, W: 'static> {
+    pub query_interface: QueryFn<B, W>,
+    pub add_ref: Absent1<B, W>,
+    pub release: Absent1<B, W>,
+    pub compact: Absent1<B, W>,
+    pub create_clipper: Absent4<B, W>,
+    pub create_palette: CreatePaletteFn<B, W>,
+    pub create_surface: CreateSurfaceFn<B, W>,
+    pub duplicate_surface: Absent3<B, W>,
+    pub enum_display_modes: Absent5<B, W>,
+    pub enum_surfaces: Absent5<B, W>,
+    pub flip_to_gdi_surface: Absent1<B, W>,
+    pub get_caps: GetCapsFn<B, W>,
+    pub get_display_mode: Absent2<B, W>,
+    pub get_four_cc_codes: Absent3<B, W>,
+    pub get_gdi_surface: Absent2<B, W>,
+    pub get_monitor_frequency: WordFn<B, W>,
+    pub get_scan_line: Absent2<B, W>,
+    pub get_vertical_blank_status: WordFn<B, W>,
+    pub initialize: Absent2<B, W>,
+    pub restore_display_mode: Absent1<B, W>,
+    pub set_cooperative_level: Absent3<B, W>,
+    pub set_display_mode: unsafe extern "system" fn(This<B, W>, u32, u32, u32, u32, u32) -> u32,
+    pub wait_for_vertical_blank: Absent3<B, W>,
+    pub get_available_vid_mem:
+        unsafe extern "system" fn(This<B, W>, *const u32, *mut u32, *mut u32) -> u32,
+}
+
+impl<B: Back + 'static, W: Windows + 'static> Object2Table<B, W> {
+    /// The table a program reads, promoted to live as long as the program.
+    const STATIC: &'static Self = &Self::FRONTS;
+    const FRONTS: Self = Self {
+        query_interface: object_query_interface::<B, W>,
+        add_ref: stub!(absent1, OBJECT2, Object2Table, add_ref),
+        release: object2_release::<B, W>,
+        compact: stub!(absent1, OBJECT2, Object2Table, compact),
+        create_clipper: stub!(absent4, OBJECT2, Object2Table, create_clipper),
+        create_palette: object_create_palette::<B, W>,
+        create_surface: object_create_surface::<B, W>,
+        duplicate_surface: stub!(absent3, OBJECT2, Object2Table, duplicate_surface),
+        enum_display_modes: stub!(absent5, OBJECT2, Object2Table, enum_display_modes),
+        enum_surfaces: stub!(absent5, OBJECT2, Object2Table, enum_surfaces),
+        flip_to_gdi_surface: object_flip_to_gdi_surface::<B, W>,
+        get_caps: object_get_caps::<B, W>,
+        get_display_mode: stub!(absent2, OBJECT2, Object2Table, get_display_mode),
+        get_four_cc_codes: stub!(absent3, OBJECT2, Object2Table, get_four_cc_codes),
+        get_gdi_surface: stub!(absent2, OBJECT2, Object2Table, get_gdi_surface),
+        get_monitor_frequency: object_get_monitor_frequency::<B, W>,
+        get_scan_line: stub!(absent2, OBJECT2, Object2Table, get_scan_line),
+        get_vertical_blank_status: object_get_vertical_blank_status::<B, W>,
+        initialize: stub!(absent2, OBJECT2, Object2Table, initialize),
+        restore_display_mode: object_restore_display_mode::<B, W>,
+        set_cooperative_level: object_set_cooperative_level::<B, W>,
+        set_display_mode: object2_set_display_mode::<B, W>,
+        wait_for_vertical_blank: stub!(absent3, OBJECT2, Object2Table, wait_for_vertical_blank),
+        get_available_vid_mem: object2_get_available_vid_mem::<B, W>,
     };
 }
 
@@ -377,7 +461,7 @@ pub struct SurfaceTable<B: 'static, W: 'static> {
     pub get_flip_status: Absent2<B, W>,
     pub get_overlay_position: Absent3<B, W>,
     pub get_palette: Absent2<B, W>,
-    pub get_pixel_format: Absent2<B, W>,
+    pub get_pixel_format: unsafe extern "system" fn(This<B, W>, *mut [u32; FORMAT_WORDS]) -> u32,
     pub get_surface_desc: unsafe extern "system" fn(This<B, W>, *mut Desc) -> u32,
     pub initialize: Absent3<B, W>,
     pub is_lost: Absent1<B, W>,
@@ -419,7 +503,7 @@ impl<B: Back + 'static, W: Windows + 'static> SurfaceTable<B, W> {
         get_flip_status: stub!(absent2, SURFACE, SurfaceTable, get_flip_status),
         get_overlay_position: stub!(absent3, SURFACE, SurfaceTable, get_overlay_position),
         get_palette: stub!(absent2, SURFACE, SurfaceTable, get_palette),
-        get_pixel_format: stub!(absent2, SURFACE, SurfaceTable, get_pixel_format),
+        get_pixel_format: surface_get_pixel_format::<B, W>,
         get_surface_desc: surface_get_surface_desc::<B, W>,
         initialize: stub!(absent3, SURFACE, SurfaceTable, initialize),
         is_lost: surface_is_lost::<B, W>,
@@ -470,14 +554,23 @@ const _: () = {
     type O = ObjectTable<(), ()>;
     type D = SurfaceTable<(), ()>;
     type P = PaletteTable<(), ()>;
+    type O2 = Object2Table<(), ()>;
     assert!(offset_of!(Interface<(), ()>, table) == 0);
     assert!(offset_of!(O, query_interface) == 0);
     assert!(offset_of!(D, query_interface) == 0);
     assert!(offset_of!(O, release) == 0x08);
     assert!(offset_of!(O, create_palette) == 0x14);
     assert!(offset_of!(O, create_surface) == 0x18);
+    assert!(offset_of!(O, flip_to_gdi_surface) == 0x28);
     assert!(offset_of!(O, get_caps) == 0x2c);
+    assert!(offset_of!(O, get_monitor_frequency) == 0x3c);
+    assert!(offset_of!(O, get_vertical_blank_status) == 0x44);
     assert!(offset_of!(O, restore_display_mode) == 0x4c);
+    assert!(offset_of!(O2, query_interface) == 0);
+    assert!(offset_of!(O2, release) == 0x08);
+    assert!(offset_of!(O2, set_display_mode) == 0x54);
+    assert!(offset_of!(O2, get_available_vid_mem) == 0x5c);
+    assert!(offset_of!(D, get_pixel_format) == 0x54);
     assert!(offset_of!(O, set_cooperative_level) == 0x50);
     assert!(offset_of!(O, set_display_mode) == 0x54);
     assert!(offset_of!(D, release) == 0x08);
@@ -518,11 +611,20 @@ unsafe fn query_interface<B: Back + 'static, W: Windows + 'static>(
     } else {
         SURFACE
     };
+    // SAFETY: null or the caller's own, by this function's contract.
+    let (iid, out) = unsafe { (iid.as_ref(), out.as_mut()) };
+    if asked == Asked::Object && iid == Some(&IID_IDIRECTDRAW2) {
+        let Some(out) = out else {
+            return DDERR_INVALIDPARAMS;
+        };
+        *out = com.interface(OBJECT2, 0).cast();
+        return com
+            .surfaces
+            .query_direct_draw2(iid_words(&IID_IDIRECTDRAW2));
+    }
     let Some(query) = com.query else {
         return com.surfaces.absent(NAMES[kind as usize], 0);
     };
-    // SAFETY: null or the caller's own, by this function's contract.
-    let (iid, out) = unsafe { (iid.as_ref(), out.as_mut()) };
     let (Some(iid), Some(out)) = (iid, out) else {
         return DDERR_INVALIDPARAMS;
     };
@@ -530,15 +632,20 @@ unsafe fn query_interface<B: Back + 'static, W: Windows + 'static>(
         return answer;
     }
     *out = core::ptr::null_mut();
-    let mut words = [0; 4];
-    for (word, bytes) in words.iter_mut().zip(iid.chunks_exact(4)) {
-        *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    }
     let surface = match asked {
         Asked::Object => None,
         Asked::Surface(id) => Some(id),
     };
-    com.surfaces.query_refused(surface, words)
+    com.surfaces.query_refused(surface, iid_words(iid))
+}
+
+/// An IID's 16 bytes as the 4 little-endian words a line shows.
+fn iid_words(iid: &[u8; 16]) -> [u32; 4] {
+    let mut words = [0; 4];
+    for (word, bytes) in words.iter_mut().zip(iid.chunks_exact(4)) {
+        *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    }
+    words
 }
 
 unsafe extern "system" fn object_query_interface<B: Back + 'static, W: Windows + 'static>(
@@ -673,6 +780,75 @@ unsafe extern "system" fn object_set_display_mode<B: Back + 'static, W: Windows 
     })
 }
 
+unsafe extern "system" fn object_flip_to_gdi_surface<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let (com, _) = unsafe { parts(this) };
+    com.surfaces.flip_to_gdi_surface()
+}
+
+unsafe extern "system" fn object_get_monitor_frequency<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    out: *mut u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let (com, out) = unsafe { (parts(this).0, out.as_mut()) };
+    out.map_or(DDERR_INVALIDPARAMS, |out| {
+        com.surfaces.get_monitor_frequency(out)
+    })
+}
+
+unsafe extern "system" fn object_get_vertical_blank_status<
+    B: Back + 'static,
+    W: Windows + 'static,
+>(
+    this: This<B, W>,
+    out: *mut u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above; a `BOOL` is one word.
+    let (com, out) = unsafe { (parts(this).0, out.as_mut()) };
+    out.map_or(DDERR_INVALIDPARAMS, |out| {
+        com.surfaces.get_vertical_blank_status(out)
+    })
+}
+
+unsafe extern "system" fn object2_release<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let (com, _) = unsafe { parts(this) };
+    com.surfaces.release_direct_draw2()
+}
+
+/// `IDirectDraw2::SetDisplayMode`: the object's, the refresh rate and the
+/// flags not read, no screen here having a rate.
+unsafe extern "system" fn object2_set_display_mode<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    width: u32,
+    height: u32,
+    bits: u32,
+    _refresh: u32,
+    _flags: u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above; the same interface, handed on.
+    unsafe { object_set_display_mode(this, width, height, bits) }
+}
+
+unsafe extern "system" fn object2_get_available_vid_mem<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    caps: *const u32,
+    total: *mut u32,
+    free: *mut u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above; a `DDSCAPS` is one word.
+    let (com, caps, total, free) = unsafe {
+        let caps = caps.as_ref().copied().unwrap_or(0);
+        (parts(this).0, caps, total.as_mut(), free.as_mut())
+    };
+    com.surfaces.get_available_vid_mem(caps, total, free)
+}
+
 unsafe extern "system" fn surface_release<B: Back + 'static, W: Windows + 'static>(
     this: This<B, W>,
 ) -> u32 {
@@ -780,6 +956,17 @@ unsafe extern "system" fn surface_get_surface_desc<B: Back + 'static, W: Windows
     let ((com, id), desc) = unsafe { (parts(this), desc.as_mut()) };
     desc.map_or(DDERR_INVALIDPARAMS, |desc| {
         com.surfaces.get_surface_desc(id, desc)
+    })
+}
+
+unsafe extern "system" fn surface_get_pixel_format<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    format: *mut [u32; FORMAT_WORDS],
+) -> u32 {
+    // SAFETY: see the fronts' note above; a `DDPIXELFORMAT` is 8 words.
+    let ((com, id), format) = unsafe { (parts(this), format.as_mut()) };
+    format.map_or(DDERR_INVALIDPARAMS, |format| {
+        com.surfaces.get_pixel_format(id, format)
     })
 }
 

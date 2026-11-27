@@ -10,7 +10,9 @@ use draw::page::Page;
 use window::desk::Desk;
 use window::page::Page as Host;
 
-use crate::com::{Asked, Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
+use crate::com::{
+    Asked, Com, Interface, Object2Table, ObjectTable, PaletteTable, SurfaceTable, sdk_offset,
+};
 use crate::sdk::{
     DD_OK, DDBLT_COLORFILL, DDBLT_DEPTHFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
     DDERR_CANNOTATTACHSURFACE, DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED,
@@ -20,10 +22,10 @@ use crate::sdk::{
     DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_VIDEOMEMORY, DDSCAPS_ZBUFFER, DESC_BACK_COUNT,
     DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_ALPHA, DESC_FORMAT_BITS, DESC_FORMAT_FLAGS,
     DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
-    DESC_WIDTH, DESC_WORDS, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FX_COLOUR, FX_ROP, FX_WORDS,
-    SRCCOPY,
+    DESC_WIDTH, DESC_WORDS, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_WORDS, FX_COLOUR, FX_ROP,
+    FX_WORDS, IID_IDIRECTDRAW2, SRCCOPY,
 };
-use crate::surfaces::{Masks, Surfaces};
+use crate::surfaces::{MONITOR_HZ, Masks, Surfaces, VIDEO_MEMORY};
 use crate::table::Row;
 use crate::test_log::debug_lines;
 
@@ -86,7 +88,7 @@ fn shown(parts: &Parts) -> u8 {
     parts.easel.shown().pixels[0]
 }
 
-/// 25 fronts, the crate's doc naming them, and another game's one.
+/// 32 fronts, the crate's doc naming them.
 #[test]
 fn every_name_placed_in_the_crate_doc() {
     let doc = include_str!("lib.rs");
@@ -115,6 +117,11 @@ fn every_name_placed_in_the_crate_doc() {
         "FlipToGDISurface",
         "`GetDC`",
         "`ReleaseDC`",
+        "GetMonitorFrequency",
+        "GetVerticalBlankStatus",
+        "GetPixelFormat",
+        "IDirectDraw2",
+        "GetAvailableVidMem",
     ] {
         assert!(doc.contains(name), "{name}");
     }
@@ -163,8 +170,9 @@ macro_rules! slots {
     };
 }
 
-/// All 66 of `ddraw.h`, the literal `s4-ddraw-h.txt` read from the header: each
-/// slot's offset and its arguments, `this` counted, so `stdcall` pops right.
+/// All 90 of `ddraw.h`, the literal `s4-ddraw-h.txt` read from the header, and
+/// `IDirectDraw2`'s 24 read from Wine's: each slot's offset and its
+/// arguments, `this` counted, so `stdcall` pops right.
 #[test]
 fn every_slot_stands_at_its_sdk_offset_with_its_arguments() {
     assert_eq!(offset_of!(Interface<(), ()>, table), 0);
@@ -177,6 +185,16 @@ fn every_slot_stands_at_its_sdk_offset_with_its_arguments() {
         get_scan_line 0x40 2, get_vertical_blank_status 0x44 2, initialize 0x48 2,
         restore_display_mode 0x4c 1, set_cooperative_level 0x50 3, set_display_mode 0x54 4,
         wait_for_vertical_blank 0x58 3,
+    );
+    slots!(Object2Table:
+        query_interface 0x00 3, add_ref 0x04 1, release 0x08 1, compact 0x0c 1,
+        create_clipper 0x10 4, create_palette 0x14 5, create_surface 0x18 4,
+        duplicate_surface 0x1c 3, enum_display_modes 0x20 5, enum_surfaces 0x24 5,
+        flip_to_gdi_surface 0x28 1, get_caps 0x2c 3, get_display_mode 0x30 2,
+        get_four_cc_codes 0x34 3, get_gdi_surface 0x38 2, get_monitor_frequency 0x3c 2,
+        get_scan_line 0x40 2, get_vertical_blank_status 0x44 2, initialize 0x48 2,
+        restore_display_mode 0x4c 1, set_cooperative_level 0x50 3, set_display_mode 0x54 6,
+        wait_for_vertical_blank 0x58 3, get_available_vid_mem 0x5c 4,
     );
     slots!(SurfaceTable:
         query_interface 0x00 3, add_ref 0x04 1, release 0x08 1, add_attached_surface 0x0c 2,
@@ -960,10 +978,10 @@ fn a_program_walks_the_tables() {
         let lines = debug_lines(|| answer = add_ref(palette));
         assert_eq!(answer, DDERR_UNSUPPORTED);
         assert_eq!(lines, ["surfaces.absent c=IDirectDrawPalette i=4"]);
-        let flip_to_gdi: Lost = core::mem::transmute(slot(object, 0x28));
-        let lines = debug_lines(|| answer = flip_to_gdi(object));
+        let compact: Lost = core::mem::transmute(slot(object, 0x0c));
+        let lines = debug_lines(|| answer = compact(object));
         assert_eq!(answer, DDERR_UNSUPPORTED);
-        assert_eq!(lines, ["surfaces.absent c=IDirectDraw i=28"]);
+        assert_eq!(lines, ["surfaces.absent c=IDirectDraw i=c"]);
         let release: Lost = core::mem::transmute(slot(primary, 0x08));
         assert_eq!(release(primary), 0);
     }
@@ -1559,4 +1577,190 @@ fn a_format_not_kept_or_a_copy_between_two_is_refused() {
     assert_eq!(surfaces.create_surface(&desc, &mut screens), DD_OK);
     let copied = surfaces.blt(back, None, (screens, None), plain, 0, 0);
     assert_eq!(copied, DD_OK);
+}
+
+/// A slot that writes one word.
+type Word = unsafe extern "system" fn(This, *mut u32) -> u32;
+/// A slot that takes only `this`.
+type Bare = unsafe extern "system" fn(This) -> u32;
+
+/// The reading of a frame pacer's code, no run reaching it: it asks the
+/// blank, waits while in it, then waits while out of it, and asks the rate.
+/// Each wait ends at its next call, the flag turning; the rate is the fixed
+/// one; a null word is refused. `FlipToGDISurface`, called before a message
+/// box and at shutdown, answers 0.
+#[test]
+#[expect(unsafe_code, reason = "calling the tables as a program does")]
+fn a_pacer_meets_each_blank_in_one_call_at_the_fixed_rate() {
+    let (_, object) = com();
+    // SAFETY: the interface's own slots, called with this test's own words.
+    unsafe {
+        let status: Word = core::mem::transmute(slot(object, 0x44));
+        let rate: Word = core::mem::transmute(slot(object, 0x3c));
+        let flip: Bare = core::mem::transmute(slot(object, 0x28));
+        let mut blank = 7;
+        let mut calls = 1;
+        let mut answer = 7;
+        let lines = debug_lines(|| answer = status(object, &raw mut blank));
+        assert_eq!([answer, blank], [DD_OK, 1]);
+        assert_eq!(
+            lines,
+            ["imp.call c=IDirectDraw::GetVerticalBlankStatus o=1 v=0 by=draw-surfaces"]
+        );
+        while blank != 0 {
+            assert_eq!(status(object, &raw mut blank), DD_OK);
+            calls += 1;
+        }
+        while blank == 0 {
+            assert_eq!(status(object, &raw mut blank), DD_OK);
+            calls += 1;
+        }
+        assert_eq!(calls, 3);
+        let mut hz = 0;
+        let lines = debug_lines(|| answer = rate(object, &raw mut hz));
+        assert_eq!([answer, hz], [DD_OK, MONITOR_HZ]);
+        assert_eq!(
+            lines,
+            ["imp.call c=IDirectDraw::GetMonitorFrequency o=3c v=0 by=draw-surfaces"]
+        );
+        assert_eq!(status(object, core::ptr::null_mut()), DDERR_INVALIDPARAMS);
+        assert_eq!(rate(object, core::ptr::null_mut()), DDERR_INVALIDPARAMS);
+        let lines = debug_lines(|| answer = flip(object));
+        assert_eq!(answer, DD_OK);
+        assert_eq!(
+            lines,
+            ["imp.call c=IDirectDraw::FlipToGDISurface v=0 by=draw-surfaces"]
+        );
+    }
+}
+
+type PixelFormat = unsafe extern "system" fn(This, *mut [u32; FORMAT_WORDS]) -> u32;
+
+/// The reading of a movie player's code, no run reaching it: it hands a
+/// format record, `dwSize` and `DDPF_RGB` set, and reads the bits and the
+/// masks. The words are those `GetSurfaceDesc` writes, at 8 bits and at 16; a
+/// depth buffer's and no surface's are refused, the record left; through the
+/// table a null record is refused.
+#[test]
+#[expect(unsafe_code, reason = "calling the tables as a program does")]
+fn get_pixel_format_answers_the_descriptions_own_words() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (primary, _) = chain(surfaces);
+    let mut texture = 0;
+    let desc = texture_desc(ONE_FIVE);
+    assert_eq!(surfaces.create_surface(&desc, &mut texture), DD_OK);
+    let indexed = DDPF_PALETTEINDEXED8 | DDPF_RGB;
+    for (surface, flags, bits) in [
+        (primary, indexed, 8),
+        (texture, DDPF_RGB | DDPF_ALPHAPIXELS, 16),
+    ] {
+        let mut format = [0; FORMAT_WORDS];
+        format[0] = 0x20;
+        format[1] = DDPF_RGB;
+        assert_eq!(surfaces.get_pixel_format(surface, &mut format), DD_OK);
+        let mut described = [0; DESC_WORDS];
+        described[DESC_SIZE] = DESC_BYTES;
+        assert_eq!(surfaces.get_surface_desc(surface, &mut described), DD_OK);
+        assert_eq!(format, described[DESC_FORMAT_SIZE..DESC_CAPS]);
+        assert_eq!([format[1], format[3]], [flags, bits]);
+    }
+    let mut format = [7; FORMAT_WORDS];
+    let deep = depth(surfaces);
+    assert_eq!(
+        surfaces.get_pixel_format(deep, &mut format),
+        DDERR_UNSUPPORTED
+    );
+    assert_eq!(
+        surfaces.get_pixel_format(99, &mut format),
+        DDERR_INVALIDOBJECT
+    );
+    assert_eq!(format, [7; FORMAT_WORDS]);
+
+    let (_, object) = com();
+    // SAFETY: each slot is called with the interface it was read from and
+    // this test's own words.
+    unsafe {
+        let create: Create = core::mem::transmute(slot(object, 0x18));
+        let mut primary: This = core::ptr::null_mut();
+        let desc = chain_desc(1);
+        assert_eq!(create(object, &raw const desc, &raw mut primary, 0), DD_OK);
+        let get: PixelFormat = core::mem::transmute(slot(primary, 0x54));
+        let mut format = [0; FORMAT_WORDS];
+        assert_eq!(get(primary, &raw mut format), DD_OK);
+        assert_eq!([format[0], format[1], format[3]], [0x20, indexed, 8]);
+        assert_eq!(get(primary, core::ptr::null_mut()), DDERR_INVALIDPARAMS);
+    }
+}
+
+type VidMem = unsafe extern "system" fn(This, *const u32, *mut u32, *mut u32) -> u32;
+type SetMode2 = unsafe extern "system" fn(This, u32, u32, u32, u32, u32) -> u32;
+
+/// The reading of a 3D setup's code, no run reaching it: it asks the object
+/// for `IID_IDirectDraw2`, reads the texture memory through the second
+/// table's `0x5c`, and releases it. The object's count goes up and back; the
+/// memory is the fixed one less the 64 by 32 screen's bytes; both words null
+/// are refused. A query handed does not take the IID over, and the second
+/// table's `SetDisplayMode` takes 5 and answers as the object's.
+#[test]
+#[expect(unsafe_code, reason = "calling the tables as a program does")]
+fn direct_draw2_is_answered_here_and_counts_the_video_memory() {
+    let (_, object) = com();
+    let mut second: This = core::ptr::null_mut();
+    // SAFETY: each slot is called with the interface it was read from and
+    // this test's own words.
+    unsafe {
+        let query: Query = core::mem::transmute(slot(object, 0));
+        let mut answer = 7;
+        let (iid, out) = (IID_IDIRECTDRAW2, (&raw mut second).cast());
+        let lines = debug_lines(|| answer = query(object, &raw const iid, out));
+        assert_eq!(answer, DD_OK);
+        assert_eq!(
+            lines,
+            [
+                "imp.call c=IDirectDraw::QueryInterface a=b3a6f3e0,11cf2b43,aa00dea2,5633b900 o=2 v=0 by=draw-surfaces"
+            ]
+        );
+        assert!(!second.is_null());
+        assert_ne!((*second).table, (*object).table);
+        let available: VidMem = core::mem::transmute(slot(second, 0x5c));
+        let caps = 0x1000;
+        let (mut total, mut free) = (0, 0);
+        assert_eq!(
+            available(second, &raw const caps, &raw mut total, &raw mut free),
+            DD_OK
+        );
+        assert_eq!([total, free], [VIDEO_MEMORY - 64 * 32; 2]);
+        let none = core::ptr::null_mut();
+        assert_eq!(
+            available(second, &raw const caps, none, none),
+            DDERR_INVALIDPARAMS
+        );
+        let release: Bare = core::mem::transmute(slot(second, 8));
+        let lines = debug_lines(|| answer = release(second));
+        assert_eq!(answer, 1);
+        assert_eq!(
+            lines,
+            ["imp.call c=IDirectDraw2::Release v=1 by=draw-surfaces"]
+        );
+        let release: Bare = core::mem::transmute(slot(object, 8));
+        assert_eq!(release(object), 0);
+    }
+
+    let parts = parts();
+    let com: &'static ComRig = Box::leak(Box::new(Com::new(parts.surfaces).with_query(served)));
+    let mut object: This = core::ptr::null_mut();
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(com.direct_draw_create(0, &raw mut object, 0), DD_OK);
+        let query: Query = core::mem::transmute(slot(object, 0));
+        let mut out: *mut core::ffi::c_void = core::ptr::null_mut();
+        let iid = IID_IDIRECTDRAW2;
+        assert_eq!(query(object, &raw const iid, &raw mut out), DD_OK);
+        assert!(!out.is_null());
+        assert_ne!(out.addr(), 0x1234);
+        let second: This = out.cast();
+        let set: SetMode2 = core::mem::transmute(slot(second, 0x54));
+        assert_eq!(set(second, 64, 32, 8, 60, 0), DD_OK);
+    }
 }

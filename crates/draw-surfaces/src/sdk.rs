@@ -112,6 +112,15 @@ pub const BLUE_565: u32 = 0x001f;
 pub const DESC_CAPS: usize = 26;
 /// `sizeof(DDPIXELFORMAT)`.
 pub const FORMAT_BYTES: u32 = 0x20;
+/// A `DDPIXELFORMAT`'s words: `GetPixelFormat`'s record, and a description's
+/// from `DESC_FORMAT_SIZE`.
+pub const FORMAT_WORDS: usize = 8;
+
+/// `IID_IDirectDraw2`, `ddraw.h`'s `DEFINE_GUID` as the bytes it lies in: what
+/// the object's `QueryInterface` is asked for its second table.
+pub const IID_IDIRECTDRAW2: [u8; 16] = [
+    0xe0, 0xf3, 0xa6, 0xb3, 0x43, 0x2b, 0xcf, 0x11, 0xa2, 0xde, 0x00, 0xaa, 0x00, 0xb9, 0x33, 0x56,
+];
 
 /// A `DDBLTFX`'s words, `dwSize` 100.
 pub const FX_WORDS: usize = 25;
