@@ -13,8 +13,10 @@ use draw::easel::{Buffer, Easel};
 use draw::page::Page;
 use draw_surfaces::com::Asked;
 use draw_surfaces::sdk::{
-    DD_OK, DDERR_INVALIDMODE, DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_RED,
-    DESC_HEIGHT, DESC_SIZE, DESC_WIDTH, DESC_WORDS, Desc,
+    DD_OK, DDBLT_DEPTHFILL, DDBLT_WAIT, DDERR_INVALIDMODE, DDPF_ALPHAPIXELS, DDPF_RGB,
+    DDSCAPS_SYSTEMMEMORY, DDSCAPS_ZBUFFER, DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_ALPHA,
+    DESC_FORMAT_BITS, DESC_FORMAT_FLAGS, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_SIZE,
+    DESC_WIDTH, DESC_WORDS, DESC_Z_DEPTH, Desc, FORMAT_BYTES,
 };
 use draw_surfaces::surfaces::Surfaces;
 use draw_surfaces::table::Row;
@@ -644,4 +646,144 @@ fn a_batch_draws_its_texture_on_the_device_surface_and_keeps_its_depth() {
         0x07e0,
         "the texture untouched"
     );
+}
+
+/// A surface of `side` by `side` from `desc`'s flags, caps and format: its id.
+fn made(lent: &Lent, mut desc: Desc, side: u32) -> u32 {
+    desc[DESC_SIZE] = DESC_BYTES;
+    desc[DESC_HEIGHT] = side;
+    desc[DESC_WIDTH] = side;
+    let mut id = 0;
+    assert_eq!(lent.create_surface(&desc, &mut id), DD_OK);
+    id
+}
+
+/// A 1 by 1 texture of 1-5-5-5 as a 3D upload's code lays one (flags
+/// `0x1007`, caps `0x1800`), its one pixel `value`: its id.
+fn one_five(lent: &Lent, value: u16) -> u32 {
+    let mut desc: Desc = [0; DESC_WORDS];
+    desc[DESC_FLAGS] = 0x1007;
+    desc[DESC_CAPS] = 0x1800;
+    desc[DESC_FORMAT_SIZE] = FORMAT_BYTES;
+    desc[DESC_FORMAT_FLAGS] = DDPF_RGB | DDPF_ALPHAPIXELS;
+    desc[DESC_FORMAT_BITS] = 16;
+    desc[DESC_FORMAT_RED..=DESC_FORMAT_ALPHA].copy_from_slice(&[0x7c00, 0x03e0, 0x001f, 0x8000]);
+    let texture = made(lent, desc, 1);
+    lent.with_surface(texture, |buffer| {
+        buffer.pixels[..2].copy_from_slice(&value.to_le_bytes());
+    })
+    .expect("invariant: the surface is live");
+    texture
+}
+
+/// One execute on `device` of `vertices` then `program`, in a fresh viewport
+/// and buffer, as a caller's code writes one: its answer.
+fn run(scene: &Scene<&'static Lent>, device: u32, vertices: &[u32], program: &[u8]) -> u32 {
+    let (mut viewport, mut buffer) = (0, 0);
+    assert_eq!(scene.create_viewport(0, &mut viewport), D3D_OK);
+    assert_eq!(scene.add_viewport(device, viewport), D3D_OK);
+    let desc: BufferDesc = [0x14, 1, 0, 0x400, 0];
+    assert_eq!(
+        scene.create_execute_buffer(device, &desc, &mut buffer, 0),
+        D3D_OK
+    );
+    let vertex_bytes: Vec<u8> = vertices
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    scene
+        .with_buffer(buffer, |bytes| {
+            bytes[..vertex_bytes.len()].copy_from_slice(&vertex_bytes);
+            bytes[vertex_bytes.len()..vertex_bytes.len() + program.len()].copy_from_slice(program);
+        })
+        .expect("invariant: the buffer is live");
+    let mut data: ExecuteData = [0; DATA_WORDS];
+    data[0] = 0x30;
+    data[2] = u32::try_from(vertices.len() / 8).expect("a few vertices");
+    data[3] = u32::try_from(vertex_bytes.len()).expect("a small offset");
+    data[4] = u32::try_from(program.len()).expect("a small batch");
+    assert_eq!(scene.set_execute_data(buffer, &data), D3D_OK);
+    scene.execute(device, buffer, viewport, 2)
+}
+
+/// The reading of a 3D setup's code and a batch's, on a `DirectDraw`
+/// stand-in's own surfaces at 16 bits: a depth buffer attached to the target
+/// and cleared to `0xffff`, its left half then filled nearer, and two
+/// 1-5-5-5 textures. A square at depth 0.25 in the opaque texture lands on
+/// the right half alone, the left half's depth being nearer. A second
+/// square over the right half, nearer still, in the see-through texture
+/// under an alpha test, lands nowhere: its texel's alpha is 0. Read as 5-6-5
+/// with no depth buffer, as before, both would land whole.
+#[test]
+fn a_batch_on_real_surfaces_is_depth_tested_and_reads_its_textures_alpha() {
+    let (lent, com) = rig();
+    assert_eq!(lent.set_display_mode(64, 32, 16), DD_OK);
+    let target = surface(lent, 8, 8);
+    let mut desc: Desc = [0; DESC_WORDS];
+    desc[DESC_FLAGS] = 0x47;
+    desc[DESC_Z_DEPTH] = 16;
+    desc[DESC_CAPS] = DDSCAPS_ZBUFFER | DDSCAPS_SYSTEMMEMORY;
+    let depth = made(lent, desc, 8);
+    assert_eq!(lent.add_attached_surface(target, depth), DD_OK);
+    let fill = DDBLT_DEPTHFILL | DDBLT_WAIT;
+    assert_eq!(lent.blt(depth, None, (0, None), fill, 0xffff, 0), DD_OK);
+    let nearer = Some([0, 0, 4, 8]);
+    assert_eq!(lent.blt(depth, nearer, (0, None), fill, 0x2000, 0), DD_OK);
+    let (opaque, clear) = (one_five(lent, 0x83e0), one_five(lent, 0x7c00));
+
+    let scene = com.scene();
+    let (_, device) = scene.query(Some(target), &DEVICE.0).expect("the device");
+    let mut handles = [0; 2];
+    for (texture, handle) in [opaque, clear].into_iter().zip(&mut handles) {
+        let (_, made) = scene
+            .query(Some(texture), &IID_IDIRECT3DTEXTURE)
+            .expect("a texture");
+        assert_eq!(scene.get_handle(made, device, handle), D3D_OK);
+    }
+    let (one, half) = (1.0_f32.to_bits(), 0.5_f32.to_bits());
+    let square = |left: f32, z: f32| {
+        [(left, 2.0), (6.0, 2.0), (6.0, 6.0), (left, 6.0)]
+            .into_iter()
+            .flat_map(move |(x, y): (f32, f32)| {
+                [
+                    x.to_bits(),
+                    y.to_bits(),
+                    z.to_bits(),
+                    one,
+                    !0,
+                    0,
+                    half,
+                    half,
+                ]
+            })
+    };
+    let vertices: Vec<u32> = square(2.0, 0.25).chain(square(4.0, 0.125)).collect();
+    let mut program = instruction(D3DOP_PROCESSVERTICES, 16, &[&[2, 0, 8, 0]]);
+    let decal = [&[1, handles[0]][..], &[21, 1], &[9, 1], &[22, 1]];
+    program.extend(instruction(D3DOP_STATERENDER, 8, &decal));
+    let first = [&[0x0001_0000, 2][..], &[0x0002_0000, 3]];
+    program.extend(instruction(D3DOP_TRIANGLE, 8, &first));
+    let tested = [&[1, handles[1]][..], &[15, 1], &[25, 5], &[24, 0]];
+    program.extend(instruction(D3DOP_STATERENDER, 8, &tested));
+    let second = [&[0x0005_0004, 6][..], &[0x0006_0004, 7]];
+    program.extend(instruction(D3DOP_TRIANGLE, 8, &second));
+    program.extend(instruction(D3DOP_EXIT, 0, &[]));
+    assert_eq!(run(scene, device, &vertices, &program), D3D_OK);
+
+    let at = |surface: u32, x: u32, y: u32| {
+        lent.with_surface(surface, |buffer| value(buffer, x, y))
+            .expect("invariant: the surface is live")
+    };
+    for (x, y) in [(4, 2), (5, 5)] {
+        assert_eq!(at(target, x, y), 0x07e0, "the opaque green at {x}, {y}");
+        assert_eq!(at(depth, x, y), 16384, "its depth at {x}, {y}");
+    }
+    for (x, y) in [(2, 2), (3, 5)] {
+        assert_eq!(at(target, x, y), 0, "behind the nearer half at {x}, {y}");
+        assert_eq!(at(depth, x, y), 0x2000, "the nearer half's at {x}, {y}");
+    }
+    for (x, y) in [(7, 1), (6, 6)] {
+        assert_eq!(at(target, x, y), 0, "outside at {x}, {y}");
+        assert_eq!(at(depth, x, y), 0xffff, "the clear's at {x}, {y}");
+    }
 }

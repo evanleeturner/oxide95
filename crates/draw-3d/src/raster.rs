@@ -52,7 +52,7 @@ pub struct Format {
 }
 
 impl Format {
-    /// 5-6-5, no alpha: the one format a surface here keeps.
+    /// 5-6-5, no alpha: a 16-bit surface's when its description asks none.
     pub const FIVE_SIX_FIVE: Self = Self {
         red: 0xf800,
         green: 0x07e0,

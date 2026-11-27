@@ -323,12 +323,6 @@ pub const D3DPROCESSVERTICES_OPMASK: u32 = 7;
 /// `D3DPRASTERCAPS_FOGTABLE`: fog by a pixel's depth.
 pub const D3DPRASTERCAPS_FOGTABLE: u32 = 0x100;
 
-/// `ddraw.h`'s caps and flags a texture format's description holds.
-pub const DDSD_CAPS: u32 = 0x1;
-pub const DDSD_PIXELFORMAT: u32 = 0x1000;
+/// `ddraw.h`'s caps a texture format's description holds; its flags and
+/// format words are `draw-surfaces`' `sdk`.
 pub const DDSCAPS_TEXTURE: u32 = 0x1000;
-pub const DDPF_ALPHAPIXELS: u32 = 0x1;
-pub const DDPF_RGB: u32 = 0x40;
-/// A `DDPIXELFORMAT`'s alpha mask, byte offset `0x64` of a
-/// `DDSURFACEDESC`: the word after the blue mask.
-pub const DESC_FORMAT_ALPHA: usize = 25;

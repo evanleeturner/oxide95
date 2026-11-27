@@ -31,10 +31,9 @@
 //!
 //! The walls, named: one device is offered, a hardware one, its
 //! description what [`raster`] draws ([`scene::device_desc`]); 3 texture
-//! formats, all 16 bits, though a `DirectDraw` stand-in's surface keeps
-//! 5-6-5 alone, so a texture reads opaque; no depth buffer is attached to
-//! its surfaces yet, so nothing is depth-tested; an 8-bit target is not
-//! drawn on; only `PROCESSVERTICES`' copy places vertices; a branch is
+//! formats, all 16 bits, a texture read by the masks its surface keeps; the
+//! depth test is the depth buffer attached to the device's surface, and with
+//! none nothing is depth-tested; an 8-bit target is not drawn on; only `PROCESSVERTICES`' copy places vertices; a branch is
 //! never taken; [`raster`]'s own walls; an interface is kept until its
 //! [`com::Com`] goes, so a stale pointer still lands on a table; on a
 //! 64-bit host a `Lock`'s `lpData` is not a pointer, so a host test writes

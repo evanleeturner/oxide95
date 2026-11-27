@@ -28,11 +28,11 @@ use core::ops::Range;
 use draw::easel::{Back, Buffer};
 use draw::front::Windows;
 use draw_surfaces::sdk::{
-    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS,
-    DESC_FORMAT_GREEN, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_SIZE, DESC_WORDS, Desc,
-    FORMAT_BYTES,
+    DDPF_ALPHAPIXELS, DDPF_RGB, DDSD_CAPS, DDSD_PIXELFORMAT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
+    DESC_FORMAT_ALPHA, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN,
+    DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_SIZE, DESC_WORDS, Desc, FORMAT_BYTES,
 };
-use draw_surfaces::surfaces::Surfaces;
+use draw_surfaces::surfaces::{Masks, Surfaces};
 
 use crate::execute::{self, Instructions, Met, Ops, Process, Tally};
 use crate::raster::{self, Canvas, Format, Image, Plane, Shape, States, Vertex};
@@ -55,15 +55,14 @@ use crate::sdk::{
     D3DPTEXTURECAPS_POW2, D3DPTEXTURECAPS_TRANSPARENCY, D3DPTFILTERCAPS_LINEAR,
     D3DPTFILTERCAPS_NEAREST, D3DRENDERSTATE_TEXTUREHANDLE, DATA_INSTRUCTION_LENGTH,
     DATA_INSTRUCTION_OFFSET, DATA_VERTEX_COUNT, DATA_VERTEX_OFFSET, DATA_WORDS, DDBD_16,
-    DDERR_INVALIDPARAMS, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDPF_ALPHAPIXELS, DDPF_RGB,
-    DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT, DESC_FORMAT_ALPHA, DEVICE_BYTES, DEVICE_CAPS,
-    DEVICE_CLIPPING, DEVICE_COLOR_MODEL, DEVICE_FLAGS, DEVICE_LIGHTING, DEVICE_LINE_CAPS,
-    DEVICE_MAX_BUFFER, DEVICE_MAX_VERTICES, DEVICE_RENDER_DEPTH, DEVICE_SIZE, DEVICE_TRANSFORM,
-    DEVICE_TRI_CAPS, DEVICE_WORDS, DEVICE_Z_DEPTH, DeviceDesc, ExecuteData, Guid, IID_IDIRECT3D,
-    IID_IDIRECT3DHALDEVICE, IID_IDIRECT3DTEXTURE, PRIM_ALPHA_COMPARE, PRIM_BYTES, PRIM_DEST_BLEND,
-    PRIM_MISC, PRIM_RASTER, PRIM_SHADE, PRIM_SOURCE_BLEND, PRIM_TEXTURE, PRIM_TEXTURE_ADDRESS,
-    PRIM_TEXTURE_BLEND, PRIM_TEXTURE_FILTER, PRIM_Z_COMPARE, TLVERTEX_BYTES, VIEWPORT_BYTES,
-    ViewportData,
+    DDERR_INVALIDPARAMS, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_TEXTURE, DEVICE_BYTES,
+    DEVICE_CAPS, DEVICE_CLIPPING, DEVICE_COLOR_MODEL, DEVICE_FLAGS, DEVICE_LIGHTING,
+    DEVICE_LINE_CAPS, DEVICE_MAX_BUFFER, DEVICE_MAX_VERTICES, DEVICE_RENDER_DEPTH, DEVICE_SIZE,
+    DEVICE_TRANSFORM, DEVICE_TRI_CAPS, DEVICE_WORDS, DEVICE_Z_DEPTH, DeviceDesc, ExecuteData, Guid,
+    IID_IDIRECT3D, IID_IDIRECT3DHALDEVICE, IID_IDIRECT3DTEXTURE, PRIM_ALPHA_COMPARE, PRIM_BYTES,
+    PRIM_DEST_BLEND, PRIM_MISC, PRIM_RASTER, PRIM_SHADE, PRIM_SOURCE_BLEND, PRIM_TEXTURE,
+    PRIM_TEXTURE_ADDRESS, PRIM_TEXTURE_BLEND, PRIM_TEXTURE_FILTER, PRIM_Z_COMPARE, TLVERTEX_BYTES,
+    VIEWPORT_BYTES, ViewportData,
 };
 
 /// The biggest execute buffer made, in bytes: 16 times the 64 KiB a caller
@@ -73,8 +72,8 @@ const MOST_BYTES: u32 = 1 << 20;
 pub const DEVICE: (Guid, &str, &str) = (IID_IDIRECT3DHALDEVICE, "draw-3d stand-in", "draw-3d");
 /// The texture formats offered, 16 bits a pixel each, as `DDPIXELFORMAT`
 /// flags then red, green, blue and alpha masks: 5-6-5, then 1-5-5-5 and
-/// 4-4-4-4 with alpha. A surface here is the screen's depth, 16 bits at the
-/// modes these serve.
+/// 4-4-4-4 with alpha. A `DirectDraw` stand-in's surface made from one keeps
+/// its masks, whatever the screen's depth.
 pub const FORMATS: [[u32; 5]; 3] = [
     [DDPF_RGB, 0xf800, 0x07e0, 0x001f, 0],
     [DDPF_RGB | DDPF_ALPHAPIXELS, 0x7c00, 0x03e0, 0x001f, 0x8000],
@@ -105,13 +104,12 @@ pub trait Lender {
         line();
     }
     /// The depth buffer attached to surface `target`, a surface; `None`
-    /// for none, a device then drawing with no depth test. None is attached
-    /// to a `DirectDraw` stand-in's surfaces yet.
+    /// for none, a device then drawing with no depth test. By default none.
     fn depth(&self, _target: u32) -> Option<u32> {
         None
     }
-    /// Surface `surface`'s pixel format at 16 bits: 5-6-5, the one a
-    /// `DirectDraw` stand-in's surface keeps.
+    /// Surface `surface`'s pixel format at 16 bits; 5-6-5 by default, and
+    /// for a surface that keeps none.
     fn format(&self, _surface: u32) -> Format {
         Format::FIVE_SIX_FIVE
     }
@@ -142,6 +140,35 @@ impl<B: Back, W: Windows> Lender for Surfaces<'_, B, W> {
 
     fn quiet(&self, line: impl FnOnce()) {
         Surfaces::quiet(self, line);
+    }
+
+    /// The depth buffer `AddAttachedSurface` put on `target`.
+    fn depth(&self, target: u32) -> Option<u32> {
+        self.depth_of(target)
+    }
+
+    /// The masks `CreateSurface` kept; 5-6-5 for an 8-bit surface, a depth
+    /// buffer or no such surface, none of which is read as colour.
+    fn format(&self, surface: u32) -> Format {
+        self.format_of(surface)
+            .map_or(Format::FIVE_SIX_FIVE, Format::from)
+    }
+}
+
+impl From<Masks> for Format {
+    fn from(masks: Masks) -> Self {
+        let Masks {
+            red,
+            green,
+            blue,
+            alpha,
+        } = masks;
+        Self {
+            red,
+            green,
+            blue,
+            alpha,
+        }
     }
 }
 
