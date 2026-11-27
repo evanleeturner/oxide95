@@ -37,7 +37,7 @@ pub mod table;
 mod tests;
 mod wsprintf;
 
-pub use wsprintf::{Argument, MAX_BUFFER};
+pub use wsprintf::{Argument, MAX_BUFFER, Wanted, wanted};
 
 use core::cmp::Ordering;
 use core::fmt;

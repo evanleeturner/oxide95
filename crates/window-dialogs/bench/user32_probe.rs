@@ -146,6 +146,7 @@ static ROW: Row = Row {
         get_dlg_item: "GetDlgItem",
         is_dlg_button_checked: "IsDlgButtonChecked",
         load_menu: "LoadMenuA",
+        message_box: "MessageBoxA",
         set_menu: "SetMenu",
     },
 };

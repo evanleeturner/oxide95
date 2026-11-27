@@ -12,7 +12,7 @@ use std::cell::Cell;
 
 use Argument::{Number, Text, Wide};
 use kernel_text::table::{Calls, Errors, Row};
-use kernel_text::{Argument, Front, MAX_BUFFER, Portable};
+use kernel_text::{Argument, Front, MAX_BUFFER, Portable, Wanted, wanted};
 use test_log::debug_lines;
 
 thread_local! {
@@ -238,4 +238,25 @@ fn unlisted_types_and_wrong_arguments() {
         (b"[".to_vec(), 1, bad),
     ];
     assert_eq!(got, want);
+}
+
+/// `wanted` reads the fields as `format` does: a listed type takes one
+/// argument of its kind, whatever its flags, width, precision and prefix;
+/// `%%`, an unlisted type and a `%` at the end take none.
+#[test]
+fn wanted_reads_the_fields_as_format_does() {
+    let got: Vec<Wanted> = wanted(b"%-#08.3lx %% %f %hs %S %ls %hS %c %5.2s %p %").collect();
+    assert_eq!(
+        got,
+        [
+            Wanted::Number,
+            Wanted::Text,
+            Wanted::Wide,
+            Wanted::Wide,
+            Wanted::Text,
+            Wanted::Number,
+            Wanted::Text,
+            Wanted::Number,
+        ]
+    );
 }

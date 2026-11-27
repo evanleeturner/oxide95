@@ -170,6 +170,44 @@ impl Kind {
     }
 }
 
+/// The kind of [`Argument`] one of the format's fields reads: what a
+/// caller takes off the program's stack for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// A 32-bit word, [`Argument::Number`]: each number type's, and the
+    /// characters'.
+    Number,
+    /// An `LPSTR`, [`Argument::Text`].
+    Text,
+    /// An `LPWSTR`, [`Argument::Wide`].
+    Wide,
+}
+
+/// The arguments `format` reads, in order: one for each field the page
+/// lists, none for a type it does not (`%%` and `%f` take none), read by
+/// the grammar [`Front::format`] reads. A caller reads the stack by them,
+/// then hands the front what it read.
+pub fn wanted(format: &[u8]) -> impl Iterator<Item = Wanted> + '_ {
+    let mut cursor = Cursor { format, at: 0 };
+    core::iter::from_fn(move || {
+        while let Some(byte) = cursor.step() {
+            if byte != b'%' {
+                continue;
+            }
+            cursor.spec();
+            let prefix = cursor.prefix();
+            if let Some(listed) = Kind::listed(prefix, cursor.step()?) {
+                return Some(match listed {
+                    Kind::Text => Wanted::Text,
+                    Kind::Wide => Wanted::Wide,
+                    _ => Wanted::Number,
+                });
+            }
+        }
+        None
+    })
+}
+
 /// The format as it is read, one byte at a time.
 struct Cursor<'f> {
     format: &'f [u8],

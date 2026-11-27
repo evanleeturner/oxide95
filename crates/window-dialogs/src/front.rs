@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 10 fronts: one file's box and menu calls, each answering in the file's
+//! The 11 fronts: one file's box and menu calls, each answering in the file's
 //! numbers with one `imp.call` line. A procedure is the program's code: the one
 //! front that calls one takes it as `call`, as `window`'s fronts do.
 //!
@@ -15,6 +15,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use kernel_process::Text;
 use window::desk::{Desk, Window};
 use window::{Message, Numbers, Rect, Screen};
 
@@ -57,6 +58,22 @@ const VK_ESCAPE: u8 = 0x1b;
 const VK_SPACE: u8 = 0x20;
 /// The class Windows gives a box.
 const BOX_CLASS: &[u8] = b"#32770";
+/// `MessageBoxA`'s button sets, by the low digit of its kind (`MB_OK` to
+/// `MB_CANCELTRYCONTINUE`): each button's answer, `IDOK` 1 to `IDCONTINUE` 11,
+/// in the order the box shows them. Microsoft's values.
+const MESSAGE_BUTTONS: [&[u32]; 7] = [
+    &[1],
+    &[1, 2],
+    &[3, 4, 5],
+    &[6, 7, 2],
+    &[6, 7],
+    &[4, 2],
+    &[2, 10, 11],
+];
+/// The kind's digits: the button set, and the default button's place
+/// (`MB_DEFBUTTON1` to `MB_DEFBUTTON4`).
+const MB_TYPEMASK: u32 = 0xf;
+const MB_DEFMASK: u32 = 0xf00;
 
 /// One row of `window`'s table for a box or a control, the template's place
 /// kept in its dialog units: a box draws nothing, so none is turned to pixels.
@@ -418,6 +435,36 @@ impl<'d, S: Screen, R: Resources> Front<'d, S, R> {
         let checked = self.control(window, id, |found| found.checked);
         let answer = u32::from(checked == Some(true));
         self.line(self.file.calls.is_dlg_button_checked, &[window, id], answer);
+        answer
+    }
+
+    /// `MessageBoxA`: the box's default button, as a player who takes it at
+    /// once answers: the one its `MB_DEFBUTTON` digit places, or the set's
+    /// first for a place past the set's end, the stand-in's reading; 0, the
+    /// call's failure, for a set Microsoft does not list. It shows nothing,
+    /// waits for nothing and sends the owner nothing, as
+    /// [`Front::dialog_box_param`] returns at once: it holds for a caller that
+    /// drops the answer or reads the default. `MB_HELP`'s button, which never
+    /// closes a box, is never the answer. The line shows the text as `s` and
+    /// the caption as `t`. Callers: an error's report before the end, a
+    /// warning.
+    #[must_use]
+    pub fn message_box(&self, owner: u32, text: &[u8], caption: &[u8], kind: u32) -> u32 {
+        let buttons = usize::try_from(kind & MB_TYPEMASK)
+            .ok()
+            .and_then(|set| MESSAGE_BUTTONS.get(set))
+            .copied()
+            .unwrap_or(&[]);
+        let place = usize::try_from((kind & MB_DEFMASK) >> 8).unwrap_or(0);
+        let answer = buttons.get(place).or(buttons.first()).copied().unwrap_or(0);
+        let (a, v) = (Numbers(&[owner, kind]), oxide_trace::__shown!(answer));
+        let (s, t) = (Text(text), Text(caption));
+        self.desk.screen().quiet(|| {
+            log::debug!(
+                c = self.file.calls.message_box, a:% = a, s:% = s, t:% = t, v:% = v,
+                by = "window-dialogs"; "imp.call"
+            );
+        });
         answer
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The window stand-in's boxes and menus: the 10 USER32 names a program
+//! The window stand-in's boxes and menus: the 11 USER32 names a program
 //! reached, each a front in [`front::Front`] with one `imp.call` line, over
 //! `window`'s desk and [`tables::Tables`].
 //!
@@ -16,8 +16,10 @@
 //!   which holds only for a caller that drops the result, as a page must;
 //!   `dialog_box_wait` runs the box's own loop, for a native target. The owner's
 //!   window is sent none of the messages Windows sends it while a box is open.
-//! - **Apart, no front:** `MessageBoxA`, `SetDlgItemTextA`, `WinHelpA` and
-//!   `MessageBeep`, reached by no measured path.
+//!   `MessageBoxA` likewise answers its default button at once and shows
+//!   nothing; its callers were read in code, no run measured them.
+//! - **Apart, no front:** `SetDlgItemTextA`, `WinHelpA` and `MessageBeep`,
+//!   reached by no measured path.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.

@@ -16,11 +16,15 @@
 //!
 //! The crate names no game and nothing of any one target, so it builds
 //! for `wasm32-unknown-unknown`; a game's facts live in its rows crate.
-//! `FatalAppExitA`, `FindResourceA`, `LoadResource`, `LockResource`,
-//! imported by a game no row serves yet, have no front: each comes with
-//! its first measured caller. [`Front::resource`] is no front of theirs:
-//! it serves `LoadMenuA` and `DialogBoxParamA`, which read a template with
-//! no such call, so it writes no line.
+//! `FatalAppExitA`, imported by a game no row serves yet, has no front: it
+//! comes with its first measured caller. `FindResourceA`, `LoadResource`
+//! and `LockResource` answer as Windows' loader does, in addresses counted
+//! from the module's handle: the found resource's data entry, then its
+//! bytes, read from the module's bytes on the disc ([`Process::image`]);
+//! their numbers are read from the callers' code, no run measured them.
+//! [`Front::resource`] is no front of theirs: it serves `LoadMenuA` and
+//! `DialogBoxParamA`, which read a template with no such call, so it writes
+//! no line.
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
 #[cfg(any(test, feature = "plant"))]
@@ -39,6 +43,7 @@ mod tests;
 use core::cell::Cell;
 use core::fmt;
 use oxide_trace::Args;
+use resource::{Key, Lacks};
 use table::{Module, Row, Startup};
 
 /// What a call asks of the memory it names: `IsBadReadPtr`,
@@ -122,6 +127,25 @@ impl fmt::Display for Text<'_> {
         })
     }
 }
+
+/// A resource's key as the line shows it: a number in hex, a name as
+/// [`Text`] shows it.
+struct Shown<'a>(Key<'a>);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Key::Id(number) => write!(f, "{number:x}"),
+            Key::Name(name) => Text(name).fmt(f),
+        }
+    }
+}
+
+/// `ERROR_RESOURCE_DATA_NOT_FOUND`, `ERROR_RESOURCE_TYPE_NOT_FOUND` and
+/// `ERROR_RESOURCE_NAME_NOT_FOUND`: Microsoft's own codes, as no row's.
+const RESOURCE_DATA_NOT_FOUND: u32 = 1812;
+const RESOURCE_TYPE_NOT_FOUND: u32 = 1813;
+const RESOURCE_NAME_NOT_FOUND: u32 = 1814;
 
 /// An environment variable as `SetEnvironmentVariableA` was given it:
 /// `NAME=VALUE`, or the name alone for a variable taken away.
@@ -275,12 +299,90 @@ impl<P: Process> Front<P> {
     /// Writes no line and leaves no error: the program made no call.
     #[must_use]
     pub fn resource(&self, handle: u32, kind: u32, id: u32) -> Option<&[u8]> {
-        let module = match handle {
-            0 => self.file.own,
-            own if own == self.file.own => own,
-            other => self.module(other)?.handle,
+        resource::find(self.process.image(self.holder(handle)?)?, kind, id)
+    }
+
+    /// The module a resource call names: the file's own for 0 or its own
+    /// handle, else one the table gave.
+    fn holder(&self, handle: u32) -> Option<u32> {
+        match handle {
+            0 => Some(self.file.own),
+            own if own == self.file.own => Some(own),
+            other => Some(self.module(other)?.handle),
+        }
+    }
+
+    /// `FindResourceA`: where resource `kind`, `name` lies in the module
+    /// `handle`, as Windows' loader answers it: the module's handle plus its
+    /// data entry's address, the number [`Front::load_resource`] takes.
+    /// 0 with `ERROR_RESOURCE_TYPE_NOT_FOUND` (1813) for a kind the module
+    /// lacks, `ERROR_RESOURCE_NAME_NOT_FOUND` (1814) for a name, and
+    /// `ERROR_RESOURCE_DATA_NOT_FOUND` (1812) for bytes that hold no
+    /// resources or a back with no disc; the row's bad handle for a module
+    /// not here. The codes are Microsoft's own.
+    pub fn find_resource(&self, handle: u32, name: Key<'_>, kind: Key<'_>) -> u32 {
+        let found = self
+            .holder(handle)
+            .ok_or(self.file.errors.bad_handle)
+            .and_then(|module| {
+                let image = self.process.image(module).ok_or(RESOURCE_DATA_NOT_FOUND)?;
+                let entry = resource::locate(image, kind, name).map_err(|lacks| match lacks {
+                    Lacks::File => RESOURCE_DATA_NOT_FOUND,
+                    Lacks::Kind => RESOURCE_TYPE_NOT_FOUND,
+                    Lacks::Name => RESOURCE_NAME_NOT_FOUND,
+                })?;
+                module.checked_add(entry).ok_or(RESOURCE_NAME_NOT_FOUND)
+            });
+        let (value, error) = match found {
+            Ok(value) => (value, 0),
+            Err(code) => (0, self.refused(0, code)),
         };
-        resource::find(self.process.image(module)?, kind, id)
+        let arguments = [oxide_trace::__shown!(handle)];
+        self.process.quiet(|| {
+            log::debug!(
+                c = self.file.calls.find_resource, a:% = Args(arguments), q:% = Shown(name),
+                s:% = Shown(kind), v:% = oxide_trace::__shown!(value),
+                e:% = oxide_trace::__shown!(error), by = "kernel-process"; "imp.call"
+            );
+        });
+        value
+    }
+
+    /// `LoadResource`: the bytes of the resource `found` names, as Windows'
+    /// loader answers them: the module's handle plus their address, the
+    /// number [`Front::lock_resource`] hands back. 0 and the row's bad
+    /// handle for a module not here, or a `found` no [`Front::find_resource`]
+    /// of that module's could answer.
+    pub fn load_resource(&self, handle: u32, found: u32) -> u32 {
+        let loaded = self.holder(handle).and_then(|module| {
+            let image = self.process.image(module)?;
+            let (address, _) = resource::data(image, found.checked_sub(module)?)?;
+            module.checked_add(address)
+        });
+        let value = loaded.unwrap_or(0);
+        let error = self.refused(value, self.file.errors.bad_handle);
+        let arguments = [oxide_trace::__shown!(handle), oxide_trace::__shown!(found)];
+        self.process.quiet(|| {
+            log::debug!(
+                c = self.file.calls.load_resource, a:% = Args(arguments),
+                v:% = oxide_trace::__shown!(value), e:% = oxide_trace::__shown!(error),
+                by = "kernel-process"; "imp.call"
+            );
+        });
+        value
+    }
+
+    /// `LockResource`: `loaded` itself, the bytes' first address, as a
+    /// 32-bit Windows answers it; 0 for 0.
+    pub fn lock_resource(&self, loaded: u32) -> u32 {
+        let arguments = [oxide_trace::__shown!(loaded)];
+        self.process.quiet(|| {
+            log::debug!(
+                c = self.file.calls.lock_resource, a:% = Args(arguments),
+                v:% = oxide_trace::__shown!(loaded), by = "kernel-process"; "imp.call"
+            );
+        });
+        loaded
     }
 
     /// `FreeLibrary`: 1 for a handle the table gave, its row kept, as the

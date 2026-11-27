@@ -40,6 +40,7 @@ pub(crate) static ROW: Row = Row {
         get_dlg_item: "GetDlgItem",
         is_dlg_button_checked: "IsDlgButtonChecked",
         load_menu: "LoadMenuA",
+        message_box: "MessageBoxA",
         set_menu: "SetMenu",
     },
 };
@@ -495,5 +496,36 @@ fn a_press_writes_box_press_alone_and_a_box_not_open_writes_nothing() {
         }
         let none = debug_lines(|| assert!(!front.press(NEVER, 1)));
         assert!(none.is_empty(), "{none:?}");
+    });
+}
+
+#[test]
+fn a_message_box_answers_its_default_button_at_once() {
+    program(|_, front| {
+        let answers = [0, 0x30, 1, 0x101, 3, 0x203, 4, 0x304, 0x4000, 6, 0x206, 7]
+            .map(|kind| front.message_box(OWNER, b"text", b"caption", kind));
+        assert_eq!(answers, [1, 1, 1, 2, 6, 2, 6, 6, 1, 2, 11, 0]);
+    });
+}
+
+#[test]
+fn a_message_box_writes_one_line_with_its_text_and_caption() {
+    program(|desk, front| {
+        let before = desk.state().focus;
+        let lines = debug_lines(|| {
+            assert_eq!(front.message_box(OWNER, b"Disk full, 2", b"Game", 0x30), 1);
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("imp.call c=MessageBoxA a="),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains(r#"s="Disk full, 2" t=Game v=1"#),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(desk.state().focus, before);
     });
 }

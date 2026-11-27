@@ -14,6 +14,7 @@ pub struct Calls {
     pub get_dlg_item: &'static str,
     pub is_dlg_button_checked: &'static str,
     pub load_menu: &'static str,
+    pub message_box: &'static str,
     pub set_menu: &'static str,
 }
 

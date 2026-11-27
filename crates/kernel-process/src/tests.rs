@@ -34,6 +34,9 @@ const CALLS: Calls = Calls {
     create_process: "K!CreateProcessA",
     debug_string: "K!OutputDebugStringA",
     debug_break: "K!DebugBreak",
+    find_resource: "K!FindResourceA",
+    load_resource: "K!LoadResource",
+    lock_resource: "K!LockResource",
     raise: "K!RaiseException",
     set_filter: "K!SetUnhandledExceptionFilter",
     unhandled_filter: "K!UnhandledExceptionFilter",
@@ -286,4 +289,67 @@ fn a_resource_is_read_by_the_handle_with_no_line_and_no_error() {
 #[test]
 fn a_back_with_no_disc_has_no_resource() {
     assert_eq!(front().resource(0, resource::MENU, 7), None);
+}
+
+/// `RT_BITMAP`, the kind the measured caller asks.
+const BITMAP: u32 = 2;
+
+#[test]
+fn a_found_resource_loads_and_locks_to_its_bytes_address_past_the_module() {
+    let disc = Disc {
+        image: plant::labelled(&[(BITMAP, plant::Label::Name("PALETTE"), b"colours")]),
+        lines: Cell::new(0),
+        error: Cell::new(0),
+    };
+    let front = Front::new(&ROW, &disc);
+    let found = front.find_resource(
+        0,
+        resource::Key::Name(b"palette"),
+        resource::Key::Id(BITMAP),
+    );
+    let loaded = front.load_resource(0, found);
+    assert_eq!(front.lock_resource(loaded), loaded);
+    let at = usize::try_from(loaded - ROW.own - 0x1000 + 0x200).unwrap_or(usize::MAX);
+    assert_eq!(disc.image.get(at..at + 7), Some(&b"colours"[..]));
+    assert!(found > ROW.own && found != loaded);
+    assert_eq!((disc.lines.get(), disc.error.get()), (3, 0));
+}
+
+#[test]
+fn a_resource_not_there_answers_0_with_microsofts_codes() {
+    let disc = Disc {
+        image: plant::labelled(&[(BITMAP, plant::Label::Name("PALETTE"), b"colours")]),
+        lines: Cell::new(0),
+        error: Cell::new(0),
+    };
+    let front = Front::new(&ROW, &disc);
+    let asked = |handle, name, kind| {
+        let value = front.find_resource(handle, name, kind);
+        (value, disc.error.replace(0))
+    };
+    let palette = resource::Key::Name(b"PALETTE");
+    assert_eq!(
+        asked(0, palette, resource::Key::Id(resource::MENU)),
+        (0, 1813)
+    );
+    assert_eq!(
+        asked(0, resource::Key::Name(b"OTHER"), resource::Key::Id(BITMAP)),
+        (0, 1814)
+    );
+    assert_eq!(
+        asked(0x1234, palette, resource::Key::Id(BITMAP)),
+        (0, ROW.errors.bad_handle)
+    );
+    assert_eq!(front.load_resource(0, ROW.own), 0);
+    assert_eq!(disc.error.get(), ROW.errors.bad_handle);
+    let bare = front_found_on_no_disc();
+    assert_eq!(bare, (0, 1812));
+}
+
+/// `FindResourceA` on a back with no disc: its answer and the error left.
+fn front_found_on_no_disc() -> (u32, u32) {
+    kernel_last_error::set(0);
+    let front = front();
+    let value = front.find_resource(0, resource::Key::Id(1), resource::Key::Id(BITMAP));
+    (value, front.process().last_error())
 }
