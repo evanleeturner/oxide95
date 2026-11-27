@@ -3,6 +3,11 @@
 //! lie, by 32-bit word.
 
 pub const DD_OK: u32 = 0;
+/// `MAKE_DDHRESULT(10)`: a surface onto itself, or one this crate attaches
+/// to nothing, any but a depth buffer.
+pub const DDERR_CANNOTATTACHSURFACE: u32 = 0x8876_000a;
+/// `MAKE_DDHRESULT(20)`: a part asked of a surface it is not on, or of none.
+pub const DDERR_CANNOTDETACHSURFACE: u32 = 0x8876_0014;
 /// `MAKE_DDHRESULT(620)`: a surface's context asked for again before its
 /// `ReleaseDC`.
 pub const DDERR_DCALREADYCREATED: u32 = 0x8876_026c;
@@ -18,6 +23,8 @@ pub const DDERR_NOTFLIPPABLE: u32 = 0x8876_0246;
 pub const DDERR_NOTFOUND: u32 = 0x8876_00ff;
 /// `E_OUTOFMEMORY`.
 pub const DDERR_OUTOFMEMORY: u32 = 0x8007_000e;
+/// `MAKE_DDHRESULT(410)`: a depth buffer already on a surface, attached again.
+pub const DDERR_SURFACEALREADYATTACHED: u32 = 0x8876_019a;
 /// `MAKE_DDHRESULT(450)`: never answered here, nothing being lost; a caller
 /// compares `IsLost`'s answer with it.
 pub const DDERR_SURFACELOST: u32 = 0x8876_01c2;
@@ -48,12 +55,17 @@ pub const DDSCAPS_FLIP: u32 = 0x10;
 pub const DDSCAPS_FRONTBUFFER: u32 = 0x20;
 pub const DDSCAPS_PRIMARYSURFACE: u32 = 0x200;
 pub const DDSCAPS_SYSTEMMEMORY: u32 = 0x800;
+pub const DDSCAPS_VIDEOMEMORY: u32 = 0x4000;
+/// A depth buffer: made with its bits, kept apart from the screen's depth.
+pub const DDSCAPS_ZBUFFER: u32 = 0x2_0000;
 
 pub const DDSD_CAPS: u32 = 0x1;
 pub const DDSD_HEIGHT: u32 = 0x2;
 pub const DDSD_WIDTH: u32 = 0x4;
 pub const DDSD_PITCH: u32 = 0x8;
 pub const DDSD_BACKBUFFERCOUNT: u32 = 0x20;
+/// `dwZBufferBitDepth` holds a depth buffer's bits.
+pub const DDSD_ZBUFFERBITDEPTH: u32 = 0x40;
 pub const DDSD_PIXELFORMAT: u32 = 0x1000;
 
 /// A `DDSURFACEDESC`, as a 32-bit target's memory holds it.
@@ -67,6 +79,11 @@ pub const DESC_HEIGHT: usize = 2;
 pub const DESC_WIDTH: usize = 3;
 pub const DESC_PITCH: usize = 4;
 pub const DESC_BACK_COUNT: usize = 5;
+/// `dwZBufferBitDepth`, byte offset `0x18`, a union with the mipmap count.
+pub const DESC_Z_DEPTH: usize = 6;
+/// The one depth a depth buffer here holds: the bits a `Direct3D` stand-in's
+/// device offers, `DDBD_16`.
+pub const Z_BITS: u32 = 16;
 /// `lpSurface`, byte offset `0x24`.
 pub const DESC_SURFACE: usize = 9;
 /// The `DDPIXELFORMAT`'s `dwSize`, byte offset `0x48`.

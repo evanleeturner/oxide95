@@ -17,14 +17,16 @@ use window::Numbers;
 
 use crate::sdk::{
     BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
-    DDERR_DCALREADYCREATED, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE,
-    DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDPF_PALETTEINDEXED8, DDPF_RGB,
-    DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_FRONTBUFFER, DDSCAPS_PRIMARYSURFACE,
-    DDSCAPS_SYSTEMMEMORY, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT, DDSD_PITCH,
-    DDSD_PIXELFORMAT, DDSD_WIDTH, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
-    DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN, DESC_FORMAT_RED,
-    DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE, DESC_WIDTH, Desc,
-    E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
+    DDERR_CANNOTATTACHSURFACE, DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED,
+    DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
+    DDERR_OUTOFMEMORY, DDERR_SURFACEALREADYATTACHED, DDERR_UNSUPPORTED, DDPF_PALETTEINDEXED8,
+    DDPF_RGB, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_FRONTBUFFER,
+    DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSCAPS_ZBUFFER, DDSD_BACKBUFFERCOUNT, DDSD_CAPS,
+    DDSD_HEIGHT, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, DESC_BACK_COUNT,
+    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS,
+    DESC_FORMAT_GREEN, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
+    DESC_SURFACE, DESC_WIDTH, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565,
+    SRCCOPY, Z_BITS,
 };
 use crate::table::Row;
 
@@ -55,6 +57,9 @@ struct Surface {
     /// A chain's back: it goes with its root, never alone.
     member: bool,
     palette: u32,
+    /// The depth buffer attached, 0 for none; the attachment holds one of its
+    /// counts.
+    depth: u32,
 }
 
 struct State {
@@ -194,10 +199,19 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         id
     }
 
-    /// A bitmap surface at the screen's depth and its context; `None` past the
-    /// easel's biggest picture.
-    fn bitmap(&self, (width, height): (u32, u32), caps: u32, member: bool) -> Option<u32> {
-        let bits = self.easel.with_screen(|screen| screen.bits);
+    fn screen_bits(&self) -> u32 {
+        self.easel.with_screen(|screen| screen.bits)
+    }
+
+    /// A bitmap surface of `bits` and its context; `None` past the easel's
+    /// biggest picture.
+    fn bitmap(
+        &self,
+        (width, height): (u32, u32),
+        bits: u32,
+        caps: u32,
+        member: bool,
+    ) -> Option<u32> {
         let buffer = Buffer::sized_bits(width, height, false, bits)?;
         let handle = self.easel.create_bitmap(buffer);
         let dc = self.easel.memory_context();
@@ -211,6 +225,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             chain: Vec::new(),
             member,
             palette: 0,
+            depth: 0,
         }))
     }
 
@@ -222,10 +237,11 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let size = self
             .easel
             .with_screen(|screen| (screen.width, screen.height));
+        let bits = self.screen_bits();
         let mut chain = Vec::new();
         for at in 0..count {
             let back = if at == 0 { FIRST_BACK } else { OTHER_BACK };
-            let member = self.bitmap(size, back, true);
+            let member = self.bitmap(size, bits, back, true);
             chain.push(member.ok_or(DDERR_OUTOFMEMORY)?);
         }
         let front = if count > 0 { DDSCAPS_FRONTBUFFER } else { 0 };
@@ -238,12 +254,39 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             chain,
             member: false,
             palette: 0,
+            depth: 0,
         }))
     }
 
-    /// Lets one surface go and takes its palette's count down.
+    /// A depth buffer of `desc`'s size, 16 bits whatever the screen's depth,
+    /// its caps as asked. `DDERR_INVALIDPARAMS` with no size or no bits asked,
+    /// `DDERR_UNSUPPORTED` for bits but 16, `DDERR_OUTOFMEMORY` past the
+    /// easel's biggest picture.
+    fn depth_buffer(&self, desc: &Desc) -> Result<u32, u32> {
+        let needed = DDSD_HEIGHT | DDSD_WIDTH | DDSD_ZBUFFERBITDEPTH;
+        if desc[DESC_FLAGS] & needed != needed {
+            return Err(DDERR_INVALIDPARAMS);
+        }
+        if desc[DESC_Z_DEPTH] != Z_BITS {
+            return Err(DDERR_UNSUPPORTED);
+        }
+        let size = (desc[DESC_WIDTH], desc[DESC_HEIGHT]);
+        let made = self.bitmap(size, Z_BITS, desc[DESC_CAPS], false);
+        made.ok_or(DDERR_OUTOFMEMORY)
+    }
+
+    /// Lets one surface go, its palette's count and its depth buffer's down.
     fn free(&self, id: u32) {
-        let gone = self.state.borrow_mut().surfaces.remove(&id);
+        let gone = {
+            let state = &mut *self.state.borrow_mut();
+            let gone = state.surfaces.remove(&id);
+            // A depth buffer let go a count too many while attached leaves no
+            // surface holding its number.
+            for kept in state.surfaces.values_mut().filter(|kept| kept.depth == id) {
+                kept.depth = 0;
+            }
+            gone
+        };
         let Some(gone) = gone else {
             return;
         };
@@ -253,9 +296,26 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             self.easel.delete_object(handle);
         }
         self.drop_palette(gone.palette);
+        self.drop_surface(gone.depth);
         for member in gone.chain {
             self.free(member);
         }
+    }
+
+    /// One count off `surface`; at 0 a surface that is no chain's back goes.
+    /// The count left, 0 for no such.
+    fn drop_surface(&self, surface: u32) -> u32 {
+        let (left, goes) = {
+            let mut state = self.state.borrow_mut();
+            state.surfaces.get_mut(&surface).map_or((0, false), |kept| {
+                kept.refs = kept.refs.saturating_sub(1);
+                (kept.refs, kept.refs == 0 && !kept.member)
+            })
+        };
+        if goes {
+            self.free(surface);
+        }
+        left
     }
 
     /// One count off `palette`; it goes at 0. The count left, 0 for no such.
@@ -394,7 +454,10 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// `CreateSurface`: 0 and `out` the new surface; `out` untouched and
     /// `DDERR_INVALIDPARAMS` for a wrong `dwSize` or an unsized plain surface,
     /// `DDERR_OUTOFMEMORY` for more backs than the row's chain (a caller retries
-    /// with fewer) or a picture past the easel's biggest.
+    /// with fewer) or a picture past the easel's biggest. A depth buffer,
+    /// `DDSCAPS_ZBUFFER`, is 16 bits whatever the screen's depth, by
+    /// `DDSD_ZBUFFERBITDEPTH`; other bits answer `DDERR_UNSUPPORTED`, the one
+    /// depth served being what a `Direct3D` stand-in's device offers.
     #[must_use]
     pub fn create_surface(&self, desc: &Desc, out: &mut u32) -> u32 {
         let (flags, caps) = (desc[DESC_FLAGS], desc[DESC_CAPS]);
@@ -411,9 +474,12 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         } else if caps & DDSCAPS_PRIMARYSURFACE != 0 {
             let asked = flags & DDSD_BACKBUFFERCOUNT != 0;
             self.primary(caps, if asked { desc[DESC_BACK_COUNT] } else { 0 })
+        } else if caps & DDSCAPS_ZBUFFER != 0 {
+            self.depth_buffer(desc)
         } else if flags & (DDSD_HEIGHT | DDSD_WIDTH) == DDSD_HEIGHT | DDSD_WIDTH {
             let size = (desc[DESC_WIDTH], desc[DESC_HEIGHT]);
-            self.bitmap(size, caps, false).ok_or(DDERR_OUTOFMEMORY)
+            let made = self.bitmap(size, self.screen_bits(), caps, false);
+            made.ok_or(DDERR_OUTOFMEMORY)
         } else {
             Err(DDERR_INVALIDPARAMS)
         };
@@ -487,17 +553,20 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     }
 
     /// `GetAttachedSurface`: 0 and `out` the chain's next member, for
-    /// `DDSCAPS_BACKBUFFER` and `DDSCAPS_FLIP` alike, its count up by 1, as Wine's
-    /// answered both with the one interface; `DDERR_NOTFOUND`, `out` untouched,
-    /// for other caps or no chain.
+    /// `DDSCAPS_BACKBUFFER` and `DDSCAPS_FLIP` alike, as Wine's answered both
+    /// with the one interface, or the depth buffer attached, for
+    /// `DDSCAPS_ZBUFFER`; its count up by 1. `DDERR_NOTFOUND`, `out` untouched,
+    /// for other caps or none there.
     #[must_use]
     pub fn get_attached_surface(&self, surface: u32, caps: u32, out: &mut u32) -> u32 {
         let call = "IDirectDrawSurface::GetAttachedSurface";
-        let asked = caps == DDSCAPS_BACKBUFFER || caps == DDSCAPS_FLIP;
         let next = {
             let state = self.state.borrow();
-            let chain = state.surfaces.get(&surface).map(|kept| kept.chain.first());
-            chain.flatten().copied().filter(|_| asked)
+            state.surfaces.get(&surface).and_then(|kept| match caps {
+                DDSCAPS_BACKBUFFER | DDSCAPS_FLIP => kept.chain.first().copied(),
+                DDSCAPS_ZBUFFER => Some(kept.depth).filter(|depth| *depth != 0),
+                _ => None,
+            })
         };
         let Some(next) = next else {
             self.line(call, &[surface, caps], &[], DDERR_NOTFOUND);
@@ -511,9 +580,11 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         DD_OK
     }
 
-    /// `GetSurfaceDesc`: 0 and the size, pitch, 8-bit format and caps written, the
-    /// other fields left; `DDERR_INVALIDPARAMS` for a wrong `dwSize`,
-    /// `DDERR_INVALIDOBJECT` for no such surface. A caller reads the pitch alone.
+    /// `GetSurfaceDesc`: 0 and the size, pitch, format and caps written, the
+    /// other fields left; a depth buffer's bits in place of a format, by
+    /// `DDSD_ZBUFFERBITDEPTH`. `DDERR_INVALIDPARAMS` for a wrong `dwSize`,
+    /// `DDERR_INVALIDOBJECT` for no such surface. A caller reads the pitch, or
+    /// a depth buffer's memory caps.
     #[must_use]
     pub fn get_surface_desc(&self, surface: u32, desc: &mut Desc) -> u32 {
         let call = "IDirectDrawSurface::GetSurfaceDesc";
@@ -535,22 +606,31 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             return DDERR_INVALIDOBJECT;
         };
         let counted = if backs > 0 { DDSD_BACKBUFFERCOUNT } else { 0 };
-        desc[DESC_FLAGS] =
-            DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT | counted;
+        let depth = caps & DDSCAPS_ZBUFFER != 0;
+        let shape = if depth {
+            DDSD_ZBUFFERBITDEPTH
+        } else {
+            DDSD_PIXELFORMAT
+        };
+        desc[DESC_FLAGS] = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | shape | counted;
         desc[DESC_HEIGHT] = height;
         desc[DESC_WIDTH] = width;
         desc[DESC_PITCH] = pitch;
         desc[DESC_BACK_COUNT] = backs;
-        desc[DESC_FORMAT_SIZE] = FORMAT_BYTES;
-        if bits == 16 {
-            desc[DESC_FORMAT_FLAGS] = DDPF_RGB;
-            desc[DESC_FORMAT_RED] = RED_565;
-            desc[DESC_FORMAT_GREEN] = GREEN_565;
-            desc[DESC_FORMAT_BLUE] = BLUE_565;
+        if depth {
+            desc[DESC_Z_DEPTH] = bits;
         } else {
-            desc[DESC_FORMAT_FLAGS] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
+            desc[DESC_FORMAT_SIZE] = FORMAT_BYTES;
+            if bits == 16 {
+                desc[DESC_FORMAT_FLAGS] = DDPF_RGB;
+                desc[DESC_FORMAT_RED] = RED_565;
+                desc[DESC_FORMAT_GREEN] = GREEN_565;
+                desc[DESC_FORMAT_BLUE] = BLUE_565;
+            } else {
+                desc[DESC_FORMAT_FLAGS] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
+            }
+            desc[DESC_FORMAT_BITS] = bits;
         }
-        desc[DESC_FORMAT_BITS] = bits;
         desc[DESC_CAPS] = caps;
         self.line(call, &[surface], &[width, height, pitch, caps], DD_OK);
         DD_OK
@@ -926,21 +1006,95 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
 
     /// A surface's `Release`: the count left, 0 for no such. A chain's back never
     /// goes alone; a root at 0 frees its whole chain, as a caller's one `Release`
-    /// of the primary expects; a plain surface at 0 goes.
+    /// of the primary expects; a plain surface at 0 goes. A surface that goes
+    /// lets its depth buffer's count down; an attached depth buffer holds a
+    /// count, so it stays until it is parted or its surface goes.
     #[must_use]
     pub fn release_surface(&self, surface: u32) -> u32 {
-        let (left, goes) = {
-            let mut state = self.state.borrow_mut();
-            state.surfaces.get_mut(&surface).map_or((0, false), |kept| {
-                kept.refs = kept.refs.saturating_sub(1);
-                (kept.refs, kept.refs == 0 && !kept.member)
-            })
-        };
-        if goes {
-            self.free(surface);
-        }
+        let left = self.drop_surface(surface);
         self.line("IDirectDrawSurface::Release", &[surface], &[], left);
         left
+    }
+
+    /// `AddAttachedSurface`: 0, the depth buffer `attached` put on `surface`
+    /// and counted. `DDERR_CANNOTATTACHSURFACE` for a surface onto itself, a
+    /// depth buffer as `surface`, or anything but a depth buffer as
+    /// `attached` (a flip chain is `CreateSurface`'s alone);
+    /// `DDERR_SURFACEALREADYATTACHED` for a depth buffer already on a surface,
+    /// as Wine's; `DDERR_UNSUPPORTED` for a second onto one surface, one being
+    /// kept a surface; `DDERR_INVALIDOBJECT` for no such surface. No run
+    /// reached it: the reading of its one caller, who attaches a new depth
+    /// buffer to its render target and reads the answer alone.
+    #[must_use]
+    pub fn add_attached_surface(&self, surface: u32, attached: u32) -> u32 {
+        let answer = self.put_on(surface, attached);
+        let call = "IDirectDrawSurface::AddAttachedSurface";
+        self.line(call, &[surface, attached], &[], answer);
+        answer
+    }
+
+    fn put_on(&self, surface: u32, attached: u32) -> u32 {
+        let state = &mut *self.state.borrow_mut();
+        let caps = |id| state.surfaces.get(&id).map(|kept| kept.caps);
+        let (Some(on), Some(depth)) = (caps(surface), caps(attached)) else {
+            return DDERR_INVALIDOBJECT;
+        };
+        if surface == attached || on & DDSCAPS_ZBUFFER != 0 || depth & DDSCAPS_ZBUFFER == 0 {
+            return DDERR_CANNOTATTACHSURFACE;
+        }
+        if state.surfaces.values().any(|kept| kept.depth == attached) {
+            return DDERR_SURFACEALREADYATTACHED;
+        }
+        let Some(kept) = state.surfaces.get_mut(&surface) else {
+            return DDERR_INVALIDOBJECT;
+        };
+        if kept.depth != 0 {
+            return DDERR_UNSUPPORTED;
+        }
+        kept.depth = attached;
+        if let Some(depth) = state.surfaces.get_mut(&attached) {
+            depth.refs += 1;
+        }
+        DD_OK
+    }
+
+    /// `DeleteAttachedSurface`: 0, the depth buffer `attached` parted from
+    /// `surface` and its count let down; at 0 it goes. `flags` are shown and
+    /// not read. `DDERR_CANNOTDETACHSURFACE` for none handed or one not on
+    /// `surface`, as Wine's; `DDERR_INVALIDOBJECT` for no such surface. A flip
+    /// chain's back never parts. No run reached it: the reading of its one
+    /// caller, who parts the depth buffer from its render target, then
+    /// releases it, reading nothing back.
+    #[must_use]
+    pub fn delete_attached_surface(&self, surface: u32, flags: u32, attached: u32) -> u32 {
+        let answer = self.part(surface, attached);
+        let call = "IDirectDrawSurface::DeleteAttachedSurface";
+        self.line(call, &[surface, flags, attached], &[], answer);
+        answer
+    }
+
+    fn part(&self, surface: u32, attached: u32) -> u32 {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(kept) = state.surfaces.get_mut(&surface) else {
+                return DDERR_INVALIDOBJECT;
+            };
+            if attached == 0 || kept.depth != attached {
+                return DDERR_CANNOTDETACHSURFACE;
+            }
+            kept.depth = 0;
+        }
+        self.drop_surface(attached);
+        DD_OK
+    }
+
+    /// The depth buffer attached to `target`; `None` for none or no such
+    /// surface. What a `Direct3D` stand-in tests a device's depth against.
+    #[must_use]
+    pub fn depth_of(&self, target: u32) -> Option<u32> {
+        let state = self.state.borrow();
+        let kept = state.surfaces.get(&target)?;
+        Some(kept.depth).filter(|depth| *depth != 0)
     }
 
     /// The answer of a slot with no front: `DDERR_UNSUPPORTED` and one

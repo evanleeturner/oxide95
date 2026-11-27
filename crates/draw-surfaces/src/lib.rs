@@ -10,12 +10,18 @@
 //! [`table::Row`] is one file's facts, kept in its game's rows crate; [`sdk`]
 //! is `ddraw.h`'s numbers.
 //!
-//! The 23 fronts: `DirectDrawCreate`; the object's `SetCooperativeLevel`,
+//! The 25 fronts: `DirectDrawCreate`; the object's `SetCooperativeLevel`,
 //! `SetDisplayMode`, `GetCaps`, `CreateSurface`, `CreatePalette`,
 //! `RestoreDisplayMode`, `Release`; the palette's `SetEntries`, `Release`; the
-//! surface's `GetAttachedSurface`, `GetSurfaceDesc`, `Lock`, `Unlock`, `IsLost`,
+//! surface's `AddAttachedSurface`, `DeleteAttachedSurface`,
+//! `GetAttachedSurface`, `GetSurfaceDesc`, `Lock`, `Unlock`, `IsLost`,
 //! `Restore`, `Flip`, `Blt`, `BltFast`, `GetDC`, `ReleaseDC`, `SetPalette`,
 //! `Release`.
+//!
+//! A depth buffer (`DDSCAPS_ZBUFFER`) is a surface of 16 bits whatever the
+//! screen's depth; attached to a surface it is counted, answered by that
+//! surface's `GetAttachedSurface`, and goes when parted or when its surface
+//! goes ([`surfaces::Surfaces::depth_of`]).
 //!
 //! Every other slot of the 66 answers `DDERR_UNSUPPORTED` with one
 //! `surfaces.absent` line, popping its own arguments, and is never null. Each
@@ -25,9 +31,10 @@
 //! Each call writes one `imp.call` line, `c` the method as `INTERFACE::NAME`; a
 //! palette's entries follow on `draw.table` lines.
 //!
-//! The walls, named: one object a [`surfaces::Surfaces`]; every surface is the
-//! screen's depth when made, 8 bits or 16 (5-6-5), and a copying blit is of one
-//! depth on both sides; a context `GetDC` lends draws as `draw`'s, its fronts'
+//! The walls, named: one object a [`surfaces::Surfaces`]; every surface but a
+//! depth buffer is the screen's depth when made, 8 bits or 16 (5-6-5), and a
+//! copying blit is of one depth on both sides; a depth buffer is 16 bits alone,
+//! one a surface, and nothing but a depth buffer is attached; a context `GetDC` lends draws as `draw`'s, its fronts'
 //! walls its own; a mode no row lists is refused; `Lock` serves the whole
 //! surface alone; a write through a primary's `Lock` shows at the next present;
 //! `IsLost` always answers 0, nothing here being lost; a colour key and a blit

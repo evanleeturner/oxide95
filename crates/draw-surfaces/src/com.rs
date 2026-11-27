@@ -350,7 +350,7 @@ pub struct SurfaceTable<B: 'static, W: 'static> {
     pub query_interface: QueryFn<B, W>,
     pub add_ref: Absent1<B, W>,
     pub release: Absent1<B, W>,
-    pub add_attached_surface: Absent2<B, W>,
+    pub add_attached_surface: unsafe extern "system" fn(This<B, W>, This<B, W>) -> u32,
     pub add_overlay_dirty_rect: Absent2<B, W>,
     pub blt: unsafe extern "system" fn(
         This<B, W>,
@@ -363,7 +363,7 @@ pub struct SurfaceTable<B: 'static, W: 'static> {
     pub blt_batch: Absent4<B, W>,
     pub blt_fast:
         unsafe extern "system" fn(This<B, W>, u32, u32, This<B, W>, *const Rect, u32) -> u32,
-    pub delete_attached_surface: Absent3<B, W>,
+    pub delete_attached_surface: unsafe extern "system" fn(This<B, W>, u32, This<B, W>) -> u32,
     pub enum_attached_surfaces: Absent3<B, W>,
     pub enum_overlay_z_orders: Absent4<B, W>,
     pub flip: unsafe extern "system" fn(This<B, W>, This<B, W>, u32) -> u32,
@@ -401,12 +401,12 @@ impl<B: Back + 'static, W: Windows + 'static> SurfaceTable<B, W> {
         query_interface: surface_query_interface::<B, W>,
         add_ref: stub!(absent1, SURFACE, SurfaceTable, add_ref),
         release: surface_release::<B, W>,
-        add_attached_surface: stub!(absent2, SURFACE, SurfaceTable, add_attached_surface),
+        add_attached_surface: surface_add_attached_surface::<B, W>,
         add_overlay_dirty_rect: stub!(absent2, SURFACE, SurfaceTable, add_overlay_dirty_rect),
         blt: surface_blt::<B, W>,
         blt_batch: stub!(absent4, SURFACE, SurfaceTable, blt_batch),
         blt_fast: surface_blt_fast::<B, W>,
-        delete_attached_surface: stub!(absent3, SURFACE, SurfaceTable, delete_attached_surface),
+        delete_attached_surface: surface_delete_attached_surface::<B, W>,
         enum_attached_surfaces: stub!(absent3, SURFACE, SurfaceTable, enum_attached_surfaces),
         enum_overlay_z_orders: stub!(absent4, SURFACE, SurfaceTable, enum_overlay_z_orders),
         flip: surface_flip::<B, W>,
@@ -481,8 +481,10 @@ const _: () = {
     assert!(offset_of!(O, set_cooperative_level) == 0x50);
     assert!(offset_of!(O, set_display_mode) == 0x54);
     assert!(offset_of!(D, release) == 0x08);
+    assert!(offset_of!(D, add_attached_surface) == 0x0c);
     assert!(offset_of!(D, blt) == 0x14);
     assert!(offset_of!(D, blt_fast) == 0x1c);
+    assert!(offset_of!(D, delete_attached_surface) == 0x20);
     assert!(offset_of!(D, flip) == 0x2c);
     assert!(offset_of!(D, get_attached_surface) == 0x30);
     assert!(offset_of!(D, get_surface_desc) == 0x58);
@@ -677,6 +679,28 @@ unsafe extern "system" fn surface_release<B: Back + 'static, W: Windows + 'stati
     // SAFETY: see the fronts' note above.
     let (com, id) = unsafe { parts(this) };
     com.surfaces.release_surface(id)
+}
+
+unsafe extern "system" fn surface_add_attached_surface<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    attached: This<B, W>,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let ((com, id), attached) = unsafe { (parts(this), id_of(attached)) };
+    com.surfaces.add_attached_surface(id, attached)
+}
+
+unsafe extern "system" fn surface_delete_attached_surface<
+    B: Back + 'static,
+    W: Windows + 'static,
+>(
+    this: This<B, W>,
+    flags: u32,
+    attached: This<B, W>,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let ((com, id), attached) = unsafe { (parts(this), id_of(attached)) };
+    com.surfaces.delete_attached_surface(id, flags, attached)
 }
 
 unsafe extern "system" fn surface_blt<B: Back + 'static, W: Windows + 'static>(

@@ -12,12 +12,14 @@ use window::page::Page as Host;
 
 use crate::com::{Asked, Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_DCALREADYCREATED,
-    DDERR_INVALIDMODE, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE,
-    DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP,
-    DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH,
-    DESC_SIZE, DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, E_NOINTERFACE, FX_COLOUR, FX_ROP,
-    FX_WORDS, SRCCOPY,
+    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_CANNOTATTACHSURFACE,
+    DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED, DDERR_INVALIDMODE, DDERR_INVALIDOBJECT,
+    DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY,
+    DDERR_SURFACEALREADYATTACHED, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP,
+    DDSCAPS_SYSTEMMEMORY, DDSCAPS_VIDEOMEMORY, DDSCAPS_ZBUFFER, DESC_BACK_COUNT, DESC_BYTES,
+    DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
+    DESC_WIDTH, DESC_WORDS, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FX_COLOUR, FX_ROP, FX_WORDS,
+    SRCCOPY,
 };
 use crate::surfaces::Surfaces;
 use crate::table::Row;
@@ -82,12 +84,14 @@ fn shown(parts: &Parts) -> u8 {
     parts.easel.shown().pixels[0]
 }
 
-/// 23 fronts, the crate's doc naming them, and another game's one.
+/// 25 fronts, the crate's doc naming them, and another game's one.
 #[test]
 fn every_name_placed_in_the_crate_doc() {
     let doc = include_str!("lib.rs");
     for name in [
         "DirectDrawCreate",
+        "AddAttachedSurface",
+        "DeleteAttachedSurface",
         "SetCooperativeLevel",
         "SetDisplayMode",
         "GetCaps",
@@ -1155,5 +1159,208 @@ fn query_interface_hands_on_to_the_query_and_refuses_the_rest() {
                 "imp.call c=IDirectDrawSurface::QueryInterface a=2,7070707,7070707,7070707,7070707 v=80004002 by=draw-surfaces"
             ]
         );
+    }
+}
+
+/// The description a 3D setup's depth buffer is made from, as its code lays
+/// it: flags `0x47`, the size, `bits` deep, caps `DDSCAPS_ZBUFFER` and
+/// `memory`.
+fn depth_desc(bits: u32, memory: u32) -> Desc {
+    let mut desc = [0; DESC_WORDS];
+    desc[DESC_SIZE] = DESC_BYTES;
+    desc[DESC_FLAGS] = 0x47;
+    desc[DESC_HEIGHT] = 32;
+    desc[DESC_WIDTH] = 64;
+    desc[DESC_Z_DEPTH] = bits;
+    desc[DESC_CAPS] = DDSCAPS_ZBUFFER | memory;
+    desc
+}
+
+/// A 16-bit depth buffer, made as a 3D setup makes it.
+fn depth(surfaces: &Rig) -> u32 {
+    let mut depth = 0;
+    let desc = depth_desc(16, DDSCAPS_SYSTEMMEMORY);
+    assert_eq!(surfaces.create_surface(&desc, &mut depth), DD_OK);
+    depth
+}
+
+/// The reading of a 3D setup's code, no run reaching it: a depth buffer asked
+/// 16 bits on an 8-bit screen is 16 bits, two bytes a pixel. Its description
+/// answers the bits and the memory caps asked, which the setup reads back for
+/// its log, and no format. 32 bits, or a depth buffer with no bits asked, is
+/// refused.
+#[test]
+fn a_depth_buffer_is_16_bits_whatever_the_screen() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let mut depth = 0;
+    let wide = depth_desc(32, DDSCAPS_SYSTEMMEMORY);
+    assert_eq!(
+        surfaces.create_surface(&wide, &mut depth),
+        DDERR_UNSUPPORTED
+    );
+    let mut bitless = depth_desc(16, DDSCAPS_SYSTEMMEMORY);
+    bitless[DESC_FLAGS] = 0x7;
+    assert_eq!(
+        surfaces.create_surface(&bitless, &mut depth),
+        DDERR_INVALIDPARAMS
+    );
+    assert_eq!(depth, 0);
+    for memory in [DDSCAPS_SYSTEMMEMORY, DDSCAPS_VIDEOMEMORY] {
+        let desc = depth_desc(16, memory);
+        assert_eq!(surfaces.create_surface(&desc, &mut depth), DD_OK);
+        let mut described = [0; DESC_WORDS];
+        described[DESC_SIZE] = DESC_BYTES;
+        assert_eq!(surfaces.get_surface_desc(depth, &mut described), DD_OK);
+        assert_eq!(described[DESC_FLAGS], 0x4f, "caps, size, pitch and bits");
+        assert_eq!(described[DESC_Z_DEPTH], 16);
+        assert_eq!(described[DESC_PITCH], 128);
+        assert_eq!(described[DESC_CAPS], DDSCAPS_ZBUFFER | memory);
+        assert_eq!(described[DESC_FORMAT_BITS], 0, "no format written");
+        let mut locked = [0; DESC_WORDS];
+        assert_eq!(surfaces.lock(depth, None, &mut locked, 0), DD_OK);
+        assert_eq!(locked[DESC_PITCH], 128);
+        assert_eq!(surfaces.unlock(depth), DD_OK);
+        let bits = surfaces.with_surface(depth, |buffer| buffer.bits);
+        assert_eq!(bits, Some(16));
+    }
+    assert_eq!(parts.easel.with_screen(|screen| screen.bits), 8);
+}
+
+/// The reading of a 3D setup's code and its teardown's, no run reaching
+/// them: a depth buffer attached to a flip chain's back, asked back by
+/// `DDSCAPS_ZBUFFER`, then parted and released. The counts: made 1, attached
+/// 2, asked back 3, parted 2, released 1.
+#[test]
+fn a_depth_buffer_attaches_and_parts_as_a_setup_calls_it() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (primary, back) = chain(surfaces);
+    let depth = depth(surfaces);
+    let mut asked = 0;
+    let none = surfaces.get_attached_surface(back, DDSCAPS_ZBUFFER, &mut asked);
+    assert_eq!(none, DDERR_NOTFOUND);
+    assert_eq!(surfaces.depth_of(back), None);
+    assert_eq!(surfaces.add_attached_surface(back, depth), DD_OK);
+    assert_eq!(surfaces.depth_of(back), Some(depth));
+    let found = surfaces.get_attached_surface(back, DDSCAPS_ZBUFFER, &mut asked);
+    assert_eq!((found, asked), (DD_OK, depth));
+    let mut other = 0;
+    let none = surfaces.get_attached_surface(primary, DDSCAPS_ZBUFFER, &mut other);
+    assert_eq!((none, other), (DDERR_NOTFOUND, 0));
+    assert_eq!(surfaces.delete_attached_surface(back, 0, depth), DD_OK);
+    assert_eq!(surfaces.depth_of(back), None);
+    let again = surfaces.delete_attached_surface(back, 0, depth);
+    assert_eq!(again, DDERR_CANNOTDETACHSURFACE);
+    assert_eq!(surfaces.release_surface(depth), 1);
+    assert_eq!(surfaces.release_surface(depth), 0);
+    assert!(surfaces.with_surface(depth, |_| ()).is_none());
+}
+
+/// What `AddAttachedSurface` refuses, each leaving the counts: a surface onto
+/// itself, a depth buffer as the one attached to, anything but a depth
+/// buffer attached, no such surface, a depth buffer already on a surface
+/// (Wine's), and a second onto one surface (this crate's wall).
+/// `DeleteAttachedSurface` refuses none handed and one not on the surface.
+#[test]
+fn an_attach_this_crate_does_not_serve_is_refused() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (primary, back) = chain(surfaces);
+    let (depth, other) = (depth(surfaces), depth(surfaces));
+    let mut plain_desc = depth_desc(16, 0);
+    plain_desc[DESC_FLAGS] = 0x7;
+    plain_desc[DESC_CAPS] = 0x40;
+    let mut plain = 0;
+    assert_eq!(surfaces.create_surface(&plain_desc, &mut plain), DD_OK);
+    for (on, attached) in [(back, back), (depth, other), (back, plain)] {
+        let answer = surfaces.add_attached_surface(on, attached);
+        assert_eq!(answer, DDERR_CANNOTATTACHSURFACE, "{on} {attached}");
+    }
+    assert_eq!(surfaces.add_attached_surface(back, 99), DDERR_INVALIDOBJECT);
+    assert_eq!(surfaces.add_attached_surface(back, depth), DD_OK);
+    let twice = surfaces.add_attached_surface(primary, depth);
+    assert_eq!(twice, DDERR_SURFACEALREADYATTACHED);
+    assert_eq!(
+        surfaces.add_attached_surface(back, other),
+        DDERR_UNSUPPORTED
+    );
+    let none = surfaces.delete_attached_surface(back, 0, 0);
+    assert_eq!(none, DDERR_CANNOTDETACHSURFACE);
+    let elsewhere = surfaces.delete_attached_surface(primary, 0, depth);
+    assert_eq!(elsewhere, DDERR_CANNOTDETACHSURFACE);
+    assert_eq!(surfaces.release_surface(other), 0);
+    assert_eq!(surfaces.release_surface(depth), 1);
+    assert_eq!(surfaces.depth_of(back), Some(depth));
+}
+
+/// A program's own `Release` of an attached depth buffer leaves it, the
+/// attachment holding a count, and its surface's going lets it go; one let
+/// go a count too many leaves its surface holding none.
+#[test]
+fn a_release_of_either_keeps_the_other_sound() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (primary, back) = chain(surfaces);
+    let depth = depth(surfaces);
+    assert_eq!(surfaces.add_attached_surface(back, depth), DD_OK);
+    assert_eq!(surfaces.release_surface(depth), 1);
+    assert!(surfaces.with_surface(depth, |_| ()).is_some());
+    assert_eq!(surfaces.release_surface(primary), 0);
+    assert!(surfaces.with_surface(back, |_| ()).is_none());
+    assert!(surfaces.with_surface(depth, |_| ()).is_none());
+    let (primary, back) = chain(surfaces);
+    let depth = self::depth(surfaces);
+    assert_eq!(surfaces.add_attached_surface(back, depth), DD_OK);
+    assert_eq!(surfaces.release_surface(depth), 1);
+    assert_eq!(surfaces.release_surface(depth), 0);
+    assert_eq!(surfaces.depth_of(back), None);
+    assert_eq!(surfaces.release_surface(primary), 0);
+}
+
+/// The reading of a 3D setup's code, through the tables as it calls them:
+/// `CreateSurface` (`0x18`) of a depth buffer in video memory, the back's
+/// `AddAttachedSurface` (`0x0c`), the depth buffer's `GetSurfaceDesc`
+/// (`0x58`) read for its memory caps, the back's `GetAttachedSurface`
+/// (`0x30`) by `DDSCAPS_ZBUFFER` answering the same interface, then the
+/// teardown's `DeleteAttachedSurface` (`0x20`) and `Release` (`0x08`).
+#[test]
+#[expect(unsafe_code, reason = "calling a table as a program does")]
+fn a_setup_attaches_its_depth_buffer_through_the_tables() {
+    type Create = unsafe extern "system" fn(This, *const Desc, *mut This, u32) -> u32;
+    type Attached = unsafe extern "system" fn(This, *const u32, *mut This) -> u32;
+    type Attach = unsafe extern "system" fn(This, This) -> u32;
+    type Describe = unsafe extern "system" fn(This, *mut Desc) -> u32;
+    type Part = unsafe extern "system" fn(This, u32, This) -> u32;
+    type Release = unsafe extern "system" fn(This) -> u32;
+    let (_, object) = com();
+    let null = core::ptr::null_mut;
+    let (mut primary, mut back, mut depth, mut asked): (This, This, This, This) =
+        (null(), null(), null(), null());
+    let caps = [DDSCAPS_BACKBUFFER, DDSCAPS_ZBUFFER];
+    // SAFETY: each `transmute` gives a slot the type `ddraw.h` declares, which
+    // `every_slot_stands_at_its_sdk_offset_with_its_arguments` holds; each pointer
+    // handed is this test's own, alive across its call.
+    unsafe {
+        let create: Create = core::mem::transmute(slot(object, 0x18));
+        let desc = chain_desc(2);
+        assert_eq!(create(object, &raw const desc, &raw mut primary, 0), DD_OK);
+        let attached: Attached = core::mem::transmute(slot(primary, 0x30));
+        assert_eq!(attached(primary, &raw const caps[0], &raw mut back), DD_OK);
+        let desc = depth_desc(16, DDSCAPS_VIDEOMEMORY);
+        assert_eq!(create(object, &raw const desc, &raw mut depth, 0), DD_OK);
+        let attach: Attach = core::mem::transmute(slot(back, 0x0c));
+        assert_eq!(attach(back, depth), DD_OK);
+        let describe: Describe = core::mem::transmute(slot(depth, 0x58));
+        let mut described = [0; DESC_WORDS];
+        described[DESC_SIZE] = DESC_BYTES;
+        assert_eq!(describe(depth, &raw mut described), DD_OK);
+        assert_ne!(described[DESC_CAPS] & DDSCAPS_VIDEOMEMORY, 0);
+        assert_eq!(attached(back, &raw const caps[1], &raw mut asked), DD_OK);
+        assert_eq!(asked, depth, "the one interface");
+        let part: Part = core::mem::transmute(slot(back, 0x20));
+        assert_eq!(part(back, 0, asked), DD_OK);
+        let release: Release = core::mem::transmute(slot(asked, 0x08));
+        assert_eq!(release(asked), 1);
     }
 }
