@@ -21,7 +21,14 @@
 //! A depth buffer (`DDSCAPS_ZBUFFER`) is a surface of 16 bits whatever the
 //! screen's depth; attached to a surface it is counted, answered by that
 //! surface's `GetAttachedSurface`, and goes when parted or when its surface
-//! goes ([`surfaces::Surfaces::depth_of`]).
+//! goes ([`surfaces::Surfaces::depth_of`]). `Blt`'s `DDBLT_DEPTHFILL` fills
+//! one with the fill depth, and a colour fill onto one is refused, as Wine's.
+//!
+//! A plain surface's `DDSD_PIXELFORMAT` is kept at 16 bits, whatever the
+//! screen's depth: any 4 sound masks, a texture's 1-5-5-5 or 4-4-4-4 among
+//! them, answered back by `GetSurfaceDesc` and
+//! [`surfaces::Surfaces::format_of`]; a format not kept answers
+//! `DDERR_INVALIDPIXELFORMAT`.
 //!
 //! Every other slot of the 66 answers `DDERR_UNSUPPORTED` with one
 //! `surfaces.absent` line, popping its own arguments, and is never null. Each
@@ -31,11 +38,13 @@
 //! Each call writes one `imp.call` line, `c` the method as `INTERFACE::NAME`; a
 //! palette's entries follow on `draw.table` lines.
 //!
-//! The walls, named: one object a [`surfaces::Surfaces`]; every surface but a
-//! depth buffer is the screen's depth when made, 8 bits or 16 (5-6-5), and a
-//! copying blit is of one depth on both sides; a depth buffer is 16 bits alone,
-//! one a surface, and nothing but a depth buffer is attached; a context `GetDC` lends draws as `draw`'s, its fronts'
-//! walls its own; a mode no row lists is refused; `Lock` serves the whole
+//! The walls, named: one object a [`surfaces::Surfaces`]; a surface asking no
+//! format is the screen's depth when made, 8 bits or 16 (5-6-5), one asking 8
+//! bits is made on an 8-bit screen alone, and a copying blit is of one
+//! format on both sides, none converted; a depth buffer is 16 bits alone, one
+//! a surface, and nothing but a depth buffer is attached; a context `GetDC`
+//! lends draws as `draw`'s, its fronts' walls its own, and is refused on a
+//! 16-bit surface but 5-6-5; a mode no row lists is refused; `Lock` serves the whole
 //! surface alone; a write through a primary's `Lock` shows at the next present;
 //! `IsLost` always answers 0, nothing here being lost; a colour key and a blit
 //! effect are refused; an interface is kept until its [`com::Com`] goes, so a

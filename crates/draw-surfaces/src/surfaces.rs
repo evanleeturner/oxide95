@@ -16,17 +16,18 @@ use draw::front::Windows;
 use window::Numbers;
 
 use crate::sdk::{
-    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
+    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_DEPTHFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
     DDERR_CANNOTATTACHSURFACE, DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED,
-    DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
-    DDERR_OUTOFMEMORY, DDERR_SURFACEALREADYATTACHED, DDERR_UNSUPPORTED, DDPF_PALETTEINDEXED8,
-    DDPF_RGB, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_FRONTBUFFER,
-    DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSCAPS_ZBUFFER, DDSD_BACKBUFFERCOUNT, DDSD_CAPS,
-    DDSD_HEIGHT, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, DESC_BACK_COUNT,
-    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS,
-    DESC_FORMAT_GREEN, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
-    DESC_SURFACE, DESC_WIDTH, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565,
-    SRCCOPY, Z_BITS,
+    DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT, DDERR_NOTFLIPPABLE,
+    DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_SURFACEALREADYATTACHED, DDERR_UNSUPPORTED,
+    DDPF_ALPHAPIXELS, DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX,
+    DDSCAPS_FLIP, DDSCAPS_FRONTBUFFER, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY,
+    DDSCAPS_ZBUFFER, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT, DDSD_PITCH, DDSD_PIXELFORMAT,
+    DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
+    DESC_FORMAT_ALPHA, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN,
+    DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
+    DESC_WIDTH, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
+    Z_BITS,
 };
 use crate::table::Row;
 
@@ -44,8 +45,45 @@ enum Pixels {
     Bitmap(u32),
 }
 
+/// A 16-bit pixel's masks: red, green, blue, and alpha, 0 for none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Masks {
+    pub red: u32,
+    pub green: u32,
+    pub blue: u32,
+    pub alpha: u32,
+}
+
+impl Masks {
+    /// 5-6-5, no alpha: a 16-bit surface's when its description asks none.
+    pub const FIVE_SIX_FIVE: Self = Self {
+        red: RED_565,
+        green: GREEN_565,
+        blue: BLUE_565,
+        alpha: 0,
+    };
+
+    /// Whether these are a 16-bit format's: each one run of bits inside 16,
+    /// red, green and blue each set, no two sharing a bit.
+    fn sound(self) -> bool {
+        let parts = [self.red, self.green, self.blue, self.alpha];
+        let run = |mask: u32| {
+            mask == 0 || {
+                let low = mask >> mask.trailing_zeros();
+                low & low.wrapping_add(1) == 0
+            }
+        };
+        let all = parts.iter().fold(0, |all, mask| all | mask);
+        let bits: u32 = parts.iter().map(|mask| mask.count_ones()).sum();
+        let set = self.red != 0 && self.green != 0 && self.blue != 0;
+        set && all <= 0xffff && bits == all.count_ones() && parts.into_iter().all(run)
+    }
+}
+
 struct Surface {
     pixels: Pixels,
+    /// Its masks, read at 16 bits alone.
+    masks: Masks,
     /// The context a blit reaches it through.
     dc: u32,
     /// The context `GetDC` lent, 0 while none is out.
@@ -208,7 +246,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     fn bitmap(
         &self,
         (width, height): (u32, u32),
-        bits: u32,
+        (bits, masks): (u32, Masks),
         caps: u32,
         member: bool,
     ) -> Option<u32> {
@@ -218,6 +256,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         self.easel.select(dc, handle);
         Some(self.keep(Surface {
             pixels: Pixels::Bitmap(handle),
+            masks,
             dc,
             lent: 0,
             caps,
@@ -237,16 +276,17 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let size = self
             .easel
             .with_screen(|screen| (screen.width, screen.height));
-        let bits = self.screen_bits();
+        let format = (self.screen_bits(), Masks::FIVE_SIX_FIVE);
         let mut chain = Vec::new();
         for at in 0..count {
             let back = if at == 0 { FIRST_BACK } else { OTHER_BACK };
-            let member = self.bitmap(size, bits, back, true);
+            let member = self.bitmap(size, format, back, true);
             chain.push(member.ok_or(DDERR_OUTOFMEMORY)?);
         }
         let front = if count > 0 { DDSCAPS_FRONTBUFFER } else { 0 };
         Ok(self.keep(Surface {
             pixels: Pixels::Screen,
+            masks: Masks::FIVE_SIX_FIVE,
             dc: self.easel.window_context(0),
             lent: 0,
             caps: caps | front,
@@ -271,8 +311,37 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             return Err(DDERR_UNSUPPORTED);
         }
         let size = (desc[DESC_WIDTH], desc[DESC_HEIGHT]);
-        let made = self.bitmap(size, Z_BITS, desc[DESC_CAPS], false);
+        let format = (Z_BITS, Masks::FIVE_SIX_FIVE);
+        let made = self.bitmap(size, format, desc[DESC_CAPS], false);
         made.ok_or(DDERR_OUTOFMEMORY)
+    }
+
+    /// The depth and masks a plain surface's description asks: the screen's
+    /// with no `DDSD_PIXELFORMAT`; 16-bit `DDPF_RGB` of sound masks, its alpha
+    /// by `DDPF_ALPHAPIXELS`, whatever the screen's depth; 8-bit palette
+    /// indexes on an 8-bit screen alone. `DDERR_INVALIDPIXELFORMAT` for any
+    /// other.
+    fn asked_format(&self, desc: &Desc) -> Result<(u32, Masks), u32> {
+        let screen = self.screen_bits();
+        if desc[DESC_FLAGS] & DDSD_PIXELFORMAT == 0 {
+            return Ok((screen, Masks::FIVE_SIX_FIVE));
+        }
+        let (flags, bits) = (desc[DESC_FORMAT_FLAGS], desc[DESC_FORMAT_BITS]);
+        if flags & !DDPF_RGB == DDPF_PALETTEINDEXED8 && bits == 8 && screen == 8 {
+            return Ok((8, Masks::FIVE_SIX_FIVE));
+        }
+        let alpha = flags & DDPF_ALPHAPIXELS != 0;
+        let masks = Masks {
+            red: desc[DESC_FORMAT_RED],
+            green: desc[DESC_FORMAT_GREEN],
+            blue: desc[DESC_FORMAT_BLUE],
+            alpha: if alpha { desc[DESC_FORMAT_ALPHA] } else { 0 },
+        };
+        if flags & !DDPF_ALPHAPIXELS == DDPF_RGB && bits == 16 && masks.sound() {
+            Ok((16, masks))
+        } else {
+            Err(DDERR_INVALIDPIXELFORMAT)
+        }
     }
 
     /// Lets one surface go, its palette's count and its depth buffer's down.
@@ -454,7 +523,10 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// `CreateSurface`: 0 and `out` the new surface; `out` untouched and
     /// `DDERR_INVALIDPARAMS` for a wrong `dwSize` or an unsized plain surface,
     /// `DDERR_OUTOFMEMORY` for more backs than the row's chain (a caller retries
-    /// with fewer) or a picture past the easel's biggest. A depth buffer,
+    /// with fewer) or a picture past the easel's biggest. A plain surface is
+    /// the screen's depth, or of the `DDSD_PIXELFORMAT` it asks: 16-bit masks
+    /// are kept, as a texture's 1-5-5-5 or 4-4-4-4, and a format not kept
+    /// answers `DDERR_INVALIDPIXELFORMAT`. A depth buffer,
     /// `DDSCAPS_ZBUFFER`, is 16 bits whatever the screen's depth, by
     /// `DDSD_ZBUFFERBITDEPTH`; other bits answer `DDERR_UNSUPPORTED`, the one
     /// depth served being what a `Direct3D` stand-in's device offers.
@@ -478,8 +550,10 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             self.depth_buffer(desc)
         } else if flags & (DDSD_HEIGHT | DDSD_WIDTH) == DDSD_HEIGHT | DDSD_WIDTH {
             let size = (desc[DESC_WIDTH], desc[DESC_HEIGHT]);
-            let made = self.bitmap(size, self.screen_bits(), caps, false);
-            made.ok_or(DDERR_OUTOFMEMORY)
+            self.asked_format(desc).and_then(|format| {
+                let made = self.bitmap(size, format, caps, false);
+                made.ok_or(DDERR_OUTOFMEMORY)
+            })
         } else {
             Err(DDERR_INVALIDPARAMS)
         };
@@ -581,8 +655,10 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     }
 
     /// `GetSurfaceDesc`: 0 and the size, pitch, format and caps written, the
-    /// other fields left; a depth buffer's bits in place of a format, by
-    /// `DDSD_ZBUFFERBITDEPTH`. `DDERR_INVALIDPARAMS` for a wrong `dwSize`,
+    /// other fields left; a 16-bit surface's masks as kept, alpha with
+    /// `DDPF_ALPHAPIXELS`; a depth buffer's bits in place of a format, by
+    /// `DDSD_ZBUFFERBITDEPTH`. A texture's caller makes its second surface
+    /// from what it reads back. `DDERR_INVALIDPARAMS` for a wrong `dwSize`,
     /// `DDERR_INVALIDOBJECT` for no such surface. A caller reads the pitch, or
     /// a depth buffer's memory caps.
     #[must_use]
@@ -595,13 +671,13 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let kept = {
             let state = self.state.borrow();
             let kept = state.surfaces.get(&surface);
-            kept.map(|kept| (kept.pixels, kept.caps, kept.chain.len()))
+            kept.map(|kept| (kept.pixels, kept.masks, kept.caps, kept.chain.len()))
         };
-        let shape = kept.and_then(|(pixels, caps, backs)| {
+        let shape = kept.and_then(|(pixels, masks, caps, backs)| {
             let lent = self.lend(pixels, |b| (b.width, b.height, b.pitch, b.bits))?;
-            Some((lent, caps, u32::try_from(backs).unwrap_or(u32::MAX)))
+            Some((lent, masks, caps, u32::try_from(backs).unwrap_or(u32::MAX)))
         });
-        let Some(((width, height, pitch, bits), caps, backs)) = shape else {
+        let Some(((width, height, pitch, bits), masks, caps, backs)) = shape else {
             self.line(call, &[surface], &[], DDERR_INVALIDOBJECT);
             return DDERR_INVALIDOBJECT;
         };
@@ -622,10 +698,16 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         } else {
             desc[DESC_FORMAT_SIZE] = FORMAT_BYTES;
             if bits == 16 {
-                desc[DESC_FORMAT_FLAGS] = DDPF_RGB;
-                desc[DESC_FORMAT_RED] = RED_565;
-                desc[DESC_FORMAT_GREEN] = GREEN_565;
-                desc[DESC_FORMAT_BLUE] = BLUE_565;
+                let alpha = if masks.alpha == 0 {
+                    0
+                } else {
+                    DDPF_ALPHAPIXELS
+                };
+                desc[DESC_FORMAT_FLAGS] = DDPF_RGB | alpha;
+                desc[DESC_FORMAT_RED] = masks.red;
+                desc[DESC_FORMAT_GREEN] = masks.green;
+                desc[DESC_FORMAT_BLUE] = masks.blue;
+                desc[DESC_FORMAT_ALPHA] = masks.alpha;
             } else {
                 desc[DESC_FORMAT_FLAGS] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
             }
@@ -736,12 +818,17 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     }
 
     /// `Blt`: a colour fill, `colour`'s low byte over `to` clipped (its low word
-    /// at 16 bits), or a copy of `from` of `source` scaled onto `to`, each null
-    /// rectangle the whole picture; a copy is plain or by `DDBLT_ROP` with `rop`
-    /// `SRCCOPY`. A target that is the primary presents. `DDERR_UNSUPPORTED` for
-    /// any other flag or raster operation, a colour key, an effect or a copy not
-    /// of one depth, 8 or 16 bits, on both sides; `DDERR_INVALIDOBJECT` for no
-    /// such surface.
+    /// at 16 bits), a depth fill (`DDBLT_DEPTHFILL`), `colour`'s low word, the
+    /// fill depth, over `to` of a depth buffer, or a copy of `from` of `source`
+    /// scaled onto `to`, each null rectangle the whole picture; a copy is plain
+    /// or by `DDBLT_ROP` with `rop` `SRCCOPY`. A target that is the primary
+    /// presents. `DDERR_INVALIDPARAMS`, as Wine's, for a depth fill onto any
+    /// but a depth buffer or with a source, or a colour fill onto a depth
+    /// buffer; `DDERR_UNSUPPORTED` for any other flag or raster operation, a
+    /// colour key, an effect or a copy not of one format, 8 bits or 16 of the
+    /// same masks, on both sides; `DDERR_INVALIDOBJECT` for no such surface. A
+    /// 3D setup's clear is a depth fill each frame, 0 or `0xffff` over its
+    /// view, the reading of its code.
     #[must_use]
     pub fn blt(
         &self,
@@ -786,7 +873,15 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let Some((pixels, dc)) = self.found(target) else {
             return DDERR_INVALIDOBJECT;
         };
-        if flags & !DDBLT_WAIT == DDBLT_COLORFILL {
+        let fills = flags & !DDBLT_WAIT;
+        if fills == DDBLT_COLORFILL || fills == DDBLT_DEPTHFILL {
+            // Wine's: a depth fill onto a depth buffer alone, of no source; a
+            // colour fill onto any surface but one.
+            let depth = fills == DDBLT_DEPTHFILL;
+            let onto_depth = self.caps(target).unwrap_or(0) & DDSCAPS_ZBUFFER != 0;
+            if onto_depth != depth || (depth && source.0 != 0) {
+                return DDERR_INVALIDPARAMS;
+            }
             let filled = self.lend(pixels, |buffer| {
                 let whole = (buffer.width, buffer.height);
                 fill(buffer, area(to, whole), colour);
@@ -799,7 +894,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             }
             return DD_OK;
         }
-        let copies = match flags & !DDBLT_WAIT {
+        let copies = match fills {
             0 => true,
             DDBLT_ROP => rop == SRCCOPY,
             _ => false,
@@ -807,30 +902,42 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         if !copies {
             return DDERR_UNSUPPORTED;
         }
-        self.copy(dc, pixels, to, source)
+        self.copy((target, pixels, dc), to, source)
     }
 
-    /// Whether both pictures are of one depth, 8 or 16 bits, the depths the
-    /// easel's blit copies.
-    fn one_depth(&self, one: Pixels, other: Pixels) -> bool {
-        let bits = |pixels| self.lend(pixels, |buffer| buffer.bits);
-        matches!(
-            (bits(one), bits(other)),
-            (Some(8), Some(8)) | (Some(16), Some(16))
-        )
+    fn caps(&self, surface: u32) -> Option<u32> {
+        self.state
+            .borrow()
+            .surfaces
+            .get(&surface)
+            .map(|kept| kept.caps)
+    }
+
+    /// Whether both surfaces are of one format, the copies the easel's blit
+    /// makes: 8 bits both, or 16 with the same masks.
+    fn alike(&self, one: u32, other: u32) -> bool {
+        let shape = |surface| {
+            let bits = self.with_surface(surface, |buffer| buffer.bits)?;
+            let state = self.state.borrow();
+            Some((bits, state.surfaces.get(&surface)?.masks))
+        };
+        match (shape(one), shape(other)) {
+            (Some((8, _)), Some((8, _))) => true,
+            (Some((16, one)), Some((16, other))) => one == other,
+            _ => false,
+        }
     }
 
     fn copy(
         &self,
-        target: u32,
-        pixels: Pixels,
+        (target, pixels, dc): (u32, Pixels, u32),
         to: Option<[i32; 4]>,
         (source, from): (u32, Option<[i32; 4]>),
     ) -> u32 {
         let Some((from_pixels, from_dc)) = self.found(source) else {
             return DDERR_INVALIDOBJECT;
         };
-        if !self.one_depth(pixels, from_pixels) {
+        if !self.alike(target, source) {
             return DDERR_UNSUPPORTED;
         }
         let sizes = self.size(pixels).zip(self.size(from_pixels));
@@ -838,7 +945,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             return DDERR_INVALIDOBJECT;
         };
         let (to, from) = (area(to, whole), area(from, from_whole));
-        match self.easel.blit(target, to, from_dc, from) {
+        match self.easel.blit(dc, to, from_dc, from) {
             Some(()) => DD_OK,
             None => DDERR_INVALIDOBJECT,
         }
@@ -847,7 +954,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// `BltFast`: `from` of `source` at `x`, `y`, unscaled; onto itself nothing
     /// and 0, the 1,626 the trace held. A target that is the primary presents.
     /// `DDERR_UNSUPPORTED` for any flag but `DDBLTFAST_WAIT`, a colour key, or a
-    /// copy not of one depth, 8 or 16 bits, on both sides;
+    /// copy not of one format, as `Blt`'s, on both sides;
     /// `DDERR_INVALIDOBJECT` for no such surface. No run measured a 16-bit
     /// copy: its caller's code, a font made on an off-screen surface, saves
     /// that surface onto the back before and puts it back after.
@@ -877,13 +984,13 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             return DDERR_UNSUPPORTED;
         }
         let found = self.found(target).zip(self.found(source));
-        let Some(((pixels, dc), (from_pixels, from_dc))) = found else {
+        let Some(((_, dc), (from_pixels, from_dc))) = found else {
             return DDERR_INVALIDOBJECT;
         };
         if target == source {
             return DD_OK;
         }
-        if !self.one_depth(pixels, from_pixels) {
+        if !self.alike(target, source) {
             return DDERR_UNSUPPORTED;
         }
         let Some(from_whole) = self.size(from_pixels) else {
@@ -905,7 +1012,9 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// `draw`'s fronts draw on one: the screen's for the primary, a memory
     /// context holding the surface's bitmap for any other, each with a fresh
     /// context's selections and mode. `DDERR_DCALREADYCREATED` while one is
-    /// out, `DDERR_INVALIDOBJECT` for no such surface; `out` then left. No
+    /// out, `DDERR_UNSUPPORTED` for a 16-bit surface of masks but 5-6-5, the
+    /// one format `draw`'s fronts write, `DDERR_INVALIDOBJECT` for no such
+    /// surface; `out` then left. No
     /// run reached it: its callers' code draws text and one pixel through
     /// the context and reads the pixels back by `Lock`.
     #[must_use]
@@ -918,9 +1027,12 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
                 .get(&surface)
                 .map(|kept| (kept.pixels, kept.lent))
         };
+        // `draw`'s fronts write 5-6-5 at 16 bits.
+        let drawn = self.format_of(surface).unwrap_or(Masks::FIVE_SIX_FIVE);
         let answer = match found {
             None => DDERR_INVALIDOBJECT,
             Some((_, lent)) if lent != 0 => DDERR_DCALREADYCREATED,
+            Some(_) if drawn != Masks::FIVE_SIX_FIVE => DDERR_UNSUPPORTED,
             Some((pixels, _)) => {
                 let dc = match pixels {
                     Pixels::Screen => self.easel.window_context(0),
@@ -1095,6 +1207,19 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         let state = self.state.borrow();
         let kept = state.surfaces.get(&target)?;
         Some(kept.depth).filter(|depth| *depth != 0)
+    }
+
+    /// The masks of 16-bit surface `surface`, as its description asked or
+    /// 5-6-5; `None` for an 8-bit one, a depth buffer or no such surface.
+    /// What a `Direct3D` stand-in reads a texture's pixels and draws a
+    /// target's by.
+    #[must_use]
+    pub fn format_of(&self, surface: u32) -> Option<Masks> {
+        let bits = self.with_surface(surface, |buffer| buffer.bits)?;
+        let state = self.state.borrow();
+        let kept = state.surfaces.get(&surface)?;
+        let colour = bits == 16 && kept.caps & DDSCAPS_ZBUFFER == 0;
+        colour.then_some(kept.masks)
     }
 
     /// The answer of a slot with no front: `DDERR_UNSUPPORTED` and one

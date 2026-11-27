@@ -15,6 +15,9 @@ pub const DDERR_DCALREADYCREATED: u32 = 0x8876_026c;
 pub const DDERR_INVALIDMODE: u32 = 0x8876_0078;
 /// `MAKE_DDHRESULT(130)`.
 pub const DDERR_INVALIDOBJECT: u32 = 0x8876_0082;
+/// `MAKE_DDHRESULT(145)`: Wine's answer for a format it does not know,
+/// here any a surface does not keep.
+pub const DDERR_INVALIDPIXELFORMAT: u32 = 0x8876_0091;
 /// `E_INVALIDARG`.
 pub const DDERR_INVALIDPARAMS: u32 = 0x8007_0057;
 /// `MAKE_DDHRESULT(582)`.
@@ -34,6 +37,8 @@ pub const DDERR_UNSUPPORTED: u32 = 0x8000_4001;
 pub const E_NOINTERFACE: u32 = 0x8000_4002;
 
 pub const DDBLT_COLORFILL: u32 = 0x400;
+/// A depth buffer filled with the `DDBLTFX`'s `dwFillDepth`.
+pub const DDBLT_DEPTHFILL: u32 = 0x0200_0000;
 /// A `Blt` by the raster operation in its `DDBLTFX`'s `dwROP`.
 pub const DDBLT_ROP: u32 = 0x2_0000;
 /// The raster operation that copies the source unchanged, the one `Blt`
@@ -46,6 +51,8 @@ pub const DDSCL_EXCLUSIVE: u32 = 0x10;
 pub const DDBLT_WAIT: u32 = 0x0100_0000;
 pub const DDBLTFAST_WAIT: u32 = 0x10;
 pub const DDPCAPS_8BIT: u32 = 0x4;
+/// The format's `dwRGBAlphaBitMask` holds its alpha.
+pub const DDPF_ALPHAPIXELS: u32 = 0x1;
 pub const DDPF_PALETTEINDEXED8: u32 = 0x20;
 pub const DDPF_RGB: u32 = 0x40;
 
@@ -94,6 +101,8 @@ pub const DESC_FORMAT_BITS: usize = 21;
 pub const DESC_FORMAT_RED: usize = 22;
 pub const DESC_FORMAT_GREEN: usize = 23;
 pub const DESC_FORMAT_BLUE: usize = 24;
+/// `dwRGBAlphaBitMask`, read under `DDPF_ALPHAPIXELS`.
+pub const DESC_FORMAT_ALPHA: usize = 25;
 /// A 16-bit surface's masks, 5-6-5: the layout a 16-bit display mode
 /// commonly answers; no judge row has measured Wine's.
 pub const RED_565: u32 = 0xf800;
@@ -108,7 +117,8 @@ pub const FORMAT_BYTES: u32 = 0x20;
 pub const FX_WORDS: usize = 25;
 /// `dwROP`, byte offset 8.
 pub const FX_ROP: usize = 2;
-/// `dwFillColor`, byte offset `0x50`.
+/// `dwFillColor`, byte offset `0x50`, one union with `dwFillDepth`: a depth
+/// fill's word too.
 pub const FX_COLOUR: usize = 20;
 /// A palette's entries, `DDPCAPS_8BIT`'s.
 pub const PALETTE_ENTRIES: usize = 256;

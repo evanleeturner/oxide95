@@ -12,16 +12,18 @@ use window::page::Page as Host;
 
 use crate::com::{Asked, Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_CANNOTATTACHSURFACE,
-    DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED, DDERR_INVALIDMODE, DDERR_INVALIDOBJECT,
-    DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY,
-    DDERR_SURFACEALREADYATTACHED, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP,
-    DDSCAPS_SYSTEMMEMORY, DDSCAPS_VIDEOMEMORY, DDSCAPS_ZBUFFER, DESC_BACK_COUNT, DESC_BYTES,
-    DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
+    DD_OK, DDBLT_COLORFILL, DDBLT_DEPTHFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
+    DDERR_CANNOTATTACHSURFACE, DDERR_CANNOTDETACHSURFACE, DDERR_DCALREADYCREATED,
+    DDERR_INVALIDMODE, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_INVALIDPIXELFORMAT,
+    DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_SURFACEALREADYATTACHED,
+    DDERR_UNSUPPORTED, DDPF_ALPHAPIXELS, DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_BACKBUFFER,
+    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_VIDEOMEMORY, DDSCAPS_ZBUFFER, DESC_BACK_COUNT,
+    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_ALPHA, DESC_FORMAT_BITS, DESC_FORMAT_FLAGS,
+    DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE,
     DESC_WIDTH, DESC_WORDS, DESC_Z_DEPTH, Desc, E_NOINTERFACE, FX_COLOUR, FX_ROP, FX_WORDS,
     SRCCOPY,
 };
-use crate::surfaces::Surfaces;
+use crate::surfaces::{Masks, Surfaces};
 use crate::table::Row;
 use crate::test_log::debug_lines;
 
@@ -1363,4 +1365,198 @@ fn a_setup_attaches_its_depth_buffer_through_the_tables() {
         let release: Release = core::mem::transmute(slot(asked, 0x08));
         assert_eq!(release(asked), 1);
     }
+}
+
+/// `surface`'s pixels as 16-bit words, low byte first.
+fn words(surfaces: &Rig, surface: u32) -> Vec<u16> {
+    let pairs = bytes(surfaces, surface);
+    let pairs = pairs.chunks_exact(2);
+    pairs
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+/// The reading of a 3D setup's clear, no run reaching it: `Blt` of its depth
+/// buffer over its view, no source, `DDBLT_DEPTHFILL | DDBLT_WAIT`, the fill
+/// depth `0xffff`, or 0 under a `GREATER` compare; each word in the view
+/// written whole, the rest left. A depth fill onto the back or with a
+/// source, and a colour fill onto a depth buffer, are refused, as Wine's.
+#[test]
+fn a_depth_fill_writes_the_fill_depth_over_the_view() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    let (_, back) = chain(surfaces);
+    let depth = depth(surfaces);
+    let flags = DDBLT_DEPTHFILL | DDBLT_WAIT;
+    let view = Some([8, 4, 24, 12]);
+    assert_eq!(
+        surfaces.blt(depth, view, (0, None), flags, 0xffff, 0),
+        DD_OK
+    );
+    let filled = words(surfaces, depth);
+    let at = |x: usize, y: usize| filled[y * 64 + x];
+    assert_eq!([at(8, 4), at(23, 11)], [0xffff; 2], "the view's corners");
+    let outside = [at(7, 4), at(24, 11), at(8, 3), at(8, 12)];
+    assert_eq!(outside, [0; 4], "right and bottom left out");
+    assert_eq!(surfaces.blt(depth, None, (0, None), flags, 0, 0), DD_OK);
+    assert!(words(surfaces, depth).iter().all(|&word| word == 0));
+    let colour = DDBLT_COLORFILL | DDBLT_WAIT;
+    for (target, source, flags) in [(back, 0, flags), (depth, back, flags), (depth, 0, colour)] {
+        let answer = surfaces.blt(target, None, (source, None), flags, 0xffff, 0);
+        assert_eq!(answer, DDERR_INVALIDPARAMS, "{target} {source} {flags:#x}");
+    }
+    assert!(bytes(surfaces, back).iter().all(|&byte| byte == 0));
+    assert!(words(surfaces, depth).iter().all(|&word| word == 0));
+}
+
+/// The reading of a 3D setup's clear through the slot it calls, `0x14`, with
+/// its flags, `0x0300_0000`: the fill depth read at byte `0x50` of its
+/// `DDBLTFX`, where a colour fill's colour lies (Wine's `ddraw.h`).
+#[test]
+#[expect(unsafe_code, reason = "calling a table as a program does")]
+fn the_blt_slot_reads_the_fill_depth() {
+    type Create = unsafe extern "system" fn(This, *const Desc, *mut This, u32) -> u32;
+    type Blt = unsafe extern "system" fn(
+        This,
+        *const [i32; 4],
+        This,
+        *const [i32; 4],
+        u32,
+        *const [u32; FX_WORDS],
+    ) -> u32;
+    let (com, object) = com();
+    let flags = DDBLT_DEPTHFILL | DDBLT_WAIT;
+    assert_eq!((flags, FX_COLOUR * 4), (0x0300_0000, 0x50));
+    let mut depth: This = core::ptr::null_mut();
+    // SAFETY: as `a_program_walks_the_tables`: each `transmute` gives a slot the
+    // type `ddraw.h` declares; each pointer handed is this test's own, alive
+    // across its call.
+    unsafe {
+        let create: Create = core::mem::transmute(slot(object, 0x18));
+        let desc = depth_desc(16, DDSCAPS_SYSTEMMEMORY);
+        assert_eq!(create(object, &raw const desc, &raw mut depth, 0), DD_OK);
+        let blt: Blt = core::mem::transmute(slot(depth, 0x14));
+        let mut fx = [0_u32; FX_WORDS];
+        fx[0] = 100;
+        fx[FX_COLOUR] = 0xffff;
+        let (null, none) = (core::ptr::null(), core::ptr::null_mut());
+        assert_eq!(blt(depth, null, none, null, flags, &raw const fx), DD_OK);
+    }
+    // The rig's one surface, its first: number 1.
+    let surfaces = com.surfaces();
+    let filled = surfaces.with_surface(1, |buffer| buffer.pixels.iter().all(|&byte| byte == 0xff));
+    assert_eq!(filled, Some(true));
+}
+
+/// 1-5-5-5 and 4-4-4-4, each with its alpha: the formats a 3D stand-in's
+/// device offers its textures.
+const ONE_FIVE: [u32; 4] = [0x7c00, 0x03e0, 0x001f, 0x8000];
+const FOUR_FOUR: [u32; 4] = [0x0f00, 0x00f0, 0x000f, 0xf000];
+
+/// A texture's description as a 3D upload's code lays it: flags `0x1007`
+/// (caps, height, width, format), caps `DDSCAPS_TEXTURE |
+/// DDSCAPS_SYSTEMMEMORY` (`0x1800`), 16-bit RGB of `masks`, the alpha under
+/// `DDPF_ALPHAPIXELS` when it has one.
+fn texture_desc(masks: [u32; 4]) -> Desc {
+    let mut desc = [0; DESC_WORDS];
+    desc[DESC_SIZE] = DESC_BYTES;
+    desc[DESC_FLAGS] = 0x1007;
+    desc[DESC_HEIGHT] = 32;
+    desc[DESC_WIDTH] = 64;
+    desc[DESC_FORMAT_SIZE] = 0x20;
+    let alpha = if masks[3] == 0 { 0 } else { DDPF_ALPHAPIXELS };
+    desc[DESC_FORMAT_FLAGS] = DDPF_RGB | alpha;
+    desc[DESC_FORMAT_BITS] = 16;
+    desc[DESC_FORMAT_RED..=DESC_FORMAT_ALPHA].copy_from_slice(&masks);
+    desc[DESC_CAPS] = 0x1800;
+    desc
+}
+
+/// The reading of a 3D upload's code, no run reaching it: a texture asked
+/// 1-5-5-5 or 4-4-4-4 on an 8-bit screen is 16 bits of those masks; its
+/// description answers them, and the second surface the upload makes from
+/// that description, flags `0x1007` and caps `0x0400_5000` put back, keeps
+/// them too. An 8-bit back and a depth buffer have no masks.
+#[test]
+fn a_texture_keeps_its_format_and_its_twin_is_made_from_it() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    for masks in [ONE_FIVE, FOUR_FOUR] {
+        let [red, green, blue, alpha] = masks;
+        let kept = Some(Masks {
+            red,
+            green,
+            blue,
+            alpha,
+        });
+        let mut texture = 0;
+        let desc = texture_desc(masks);
+        assert_eq!(surfaces.create_surface(&desc, &mut texture), DD_OK);
+        assert_eq!(surfaces.format_of(texture), kept);
+        let mut described = [0; DESC_WORDS];
+        described[DESC_SIZE] = DESC_BYTES;
+        assert_eq!(surfaces.get_surface_desc(texture, &mut described), DD_OK);
+        let flags = described[DESC_FORMAT_FLAGS];
+        assert_eq!(flags, DDPF_RGB | DDPF_ALPHAPIXELS);
+        assert_eq!(described[DESC_FORMAT_BITS], 16);
+        assert_eq!(described[DESC_FORMAT_RED..=DESC_FORMAT_ALPHA], masks);
+        assert_eq!(described[DESC_PITCH], 128);
+        described[DESC_FLAGS] = 0x1007;
+        described[DESC_CAPS] = 0x0400_5000;
+        let mut twin = 0;
+        assert_eq!(surfaces.create_surface(&described, &mut twin), DD_OK);
+        assert_eq!(surfaces.format_of(twin), kept);
+    }
+    let (_, back) = chain(surfaces);
+    assert_eq!(surfaces.format_of(back), None, "8 bits");
+    assert_eq!(surfaces.format_of(depth(surfaces)), None, "a depth buffer");
+    assert_eq!(surfaces.format_of(99), None);
+}
+
+/// What `CreateSurface` keeps no format of answers `DDERR_INVALIDPIXELFORMAT`,
+/// `out` left: masks sharing a bit, one past 16 bits or broken in two, no
+/// blue, 24 bits, 8-bit indexes on a 16-bit screen. A copy between 1-5-5-5
+/// and 5-6-5 is refused both ways and by `BltFast`, none converted, and
+/// `GetDC` on a 1-5-5-5 surface is refused, `draw`'s fronts writing 5-6-5. A
+/// texture asked 5-6-5 copies onto the back as any surface of the screen's.
+#[test]
+fn a_format_not_kept_or_a_copy_between_two_is_refused() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    assert_eq!(surfaces.set_display_mode(64, 32, 16), DD_OK);
+    let mut deep = texture_desc([0xff_0000, 0xff00, 0xff, 0]);
+    deep[DESC_FORMAT_BITS] = 24;
+    let mut indexed = texture_desc([0; 4]);
+    indexed[DESC_FORMAT_FLAGS] = DDPF_PALETTEINDEXED8 | DDPF_RGB;
+    indexed[DESC_FORMAT_BITS] = 8;
+    let mut out = 0;
+    for desc in [
+        texture_desc([0xf800, 0x0fe0, 0x001f, 0]),
+        texture_desc([0x1f_0000, 0x07e0, 0x001f, 0]),
+        texture_desc([0xf800, 0x07e0, 0x0011, 0]),
+        texture_desc([0xf800, 0x07e0, 0, 0]),
+        deep,
+        indexed,
+    ] {
+        let answer = surfaces.create_surface(&desc, &mut out);
+        assert_eq!(answer, DDERR_INVALIDPIXELFORMAT, "{:x?}", &desc[19..26]);
+    }
+    assert_eq!(out, 0);
+    let (_, back) = chain(surfaces);
+    let mut texture = 0;
+    let desc = texture_desc(ONE_FIVE);
+    assert_eq!(surfaces.create_surface(&desc, &mut texture), DD_OK);
+    let plain = DDBLT_WAIT;
+    let onto_back = surfaces.blt(back, None, (texture, None), plain, 0, 0);
+    let onto_texture = surfaces.blt(texture, None, (back, None), plain, 0, 0);
+    let fast = surfaces.blt_fast((back, 0, 0), texture, None, DDBLTFAST_WAIT);
+    assert_eq!([onto_back, onto_texture, fast], [DDERR_UNSUPPORTED; 3]);
+    let mut dc = 7;
+    assert_eq!(surfaces.get_dc(texture, &mut dc), DDERR_UNSUPPORTED);
+    assert_eq!(dc, 7);
+    let mut screens = 0;
+    let desc = texture_desc([0xf800, 0x07e0, 0x001f, 0]);
+    assert_eq!(surfaces.create_surface(&desc, &mut screens), DD_OK);
+    let copied = surfaces.blt(back, None, (screens, None), plain, 0, 0);
+    assert_eq!(copied, DD_OK);
 }

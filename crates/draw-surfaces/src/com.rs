@@ -29,8 +29,8 @@ use draw::easel::Back;
 use draw::front::Windows;
 
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDERR_INVALIDPARAMS, DDPCAPS_8BIT, DDSCL_EXCLUSIVE,
-    DDSCL_FULLSCREEN, Desc, FX_COLOUR, FX_ROP, FX_WORDS, PALETTE_ENTRIES,
+    DD_OK, DDBLT_COLORFILL, DDBLT_DEPTHFILL, DDBLT_ROP, DDERR_INVALIDPARAMS, DDPCAPS_8BIT,
+    DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN, Desc, FX_COLOUR, FX_ROP, FX_WORDS, PALETTE_ENTRIES,
 };
 use crate::surfaces::Surfaces;
 
@@ -711,12 +711,11 @@ unsafe extern "system" fn surface_blt<B: Back + 'static, W: Windows + 'static>(
     flags: u32,
     fx: *const [u32; FX_WORDS],
 ) -> u32 {
+    let fills = DDBLT_COLORFILL | DDBLT_DEPTHFILL;
     // SAFETY: see the fronts' note above; a fill's or a raster operation's
     // caller hands a `DDBLTFX`.
     let ((com, id), to, source, from, fx) = unsafe {
-        let fx = fx
-            .as_ref()
-            .filter(|_| flags & (DDBLT_COLORFILL | DDBLT_ROP) != 0);
+        let fx = fx.as_ref().filter(|_| flags & (fills | DDBLT_ROP) != 0);
         (
             parts(this),
             to.as_ref().copied(),
@@ -726,7 +725,8 @@ unsafe extern "system" fn surface_blt<B: Back + 'static, W: Windows + 'static>(
         )
     };
     let word = |flag: u32, at: usize| fx.filter(|_| flags & flag != 0).map_or(0, |fx| fx[at]);
-    let (colour, rop) = (word(DDBLT_COLORFILL, FX_COLOUR), word(DDBLT_ROP, FX_ROP));
+    // A colour fill's colour and a depth fill's depth lie in one place.
+    let (colour, rop) = (word(fills, FX_COLOUR), word(DDBLT_ROP, FX_ROP));
     com.surfaces.blt(id, to, (source, from), flags, colour, rop)
 }
 
