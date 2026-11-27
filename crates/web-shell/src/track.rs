@@ -72,6 +72,10 @@ static INPUT: InputRow = InputRow {
         get_key_state: "GetKeyState",
         map_virtual_key: "MapVirtualKeyA",
         get_focus: "GetFocus",
+        get_keyboard_state: "GetKeyboardState",
+        set_capture: "SetCapture",
+        release_capture: "ReleaseCapture",
+        set_cursor: "SetCursor",
     },
 };
 

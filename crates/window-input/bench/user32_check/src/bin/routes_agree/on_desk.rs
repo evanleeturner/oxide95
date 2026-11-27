@@ -67,6 +67,10 @@ static INPUT_CALLS: InputCalls = InputCalls {
     get_key_state: "USER32!GetKeyState",
     map_virtual_key: "USER32!MapVirtualKeyA",
     get_focus: "USER32!GetFocus",
+    get_keyboard_state: "USER32!GetKeyboardState",
+    set_capture: "USER32!SetCapture",
+    release_capture: "USER32!ReleaseCapture",
+    set_cursor: "USER32!SetCursor",
 };
 static ROW: Row = Row {
     file: "routes_agree",

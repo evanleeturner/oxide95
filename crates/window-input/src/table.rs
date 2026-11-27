@@ -14,6 +14,10 @@ pub struct Calls {
     pub get_key_state: &'static str,
     pub map_virtual_key: &'static str,
     pub get_focus: &'static str,
+    pub get_keyboard_state: &'static str,
+    pub set_capture: &'static str,
+    pub release_capture: &'static str,
+    pub set_cursor: &'static str,
 }
 
 /// One file's input calls.

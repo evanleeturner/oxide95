@@ -7,15 +7,18 @@
 //!
 //! The portable part every target shares is [`Keys`]: the 256 keys down
 //! and toggled (the pointer's 3 buttons at 1, 2 and 4), the pointer's
-//! point, its clip, the shown count and the lock. [`Input`] keeps it beside
+//! point, its clip, the shown count, the lock, the capture and the cursor's
+//! handle. [`Input`] keeps it beside
 //! a back and is itself a [`Screen`]: each event the back raised is applied
 //! to the keys before the desk queues it. Events in, the keys out.
 //!
-//! The 9 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
+//! The 13 fronts, in [`front::Front`]: `GetCursorPos`, `SetCursorPos`,
 //! `ShowCursor`, `LoadCursorA`, `ClipCursor`, `GetAsyncKeyState`,
-//! `GetKeyState`, `MapVirtualKeyA` and `GetFocus`, the last reading the
-//! focus `window`'s desk keeps; it has the desk's front alone, its
-//! `user32` front coming with its first measured run under Wine. Each
+//! `GetKeyState`, `MapVirtualKeyA`, `GetFocus`, `GetKeyboardState`,
+//! `SetCapture`, `ReleaseCapture` and `SetCursor`. `GetFocus` reads the
+//! focus `window`'s desk keeps. The last 5 have the desk's front alone,
+//! each `user32` front coming with its first measured run under Wine; the
+//! last 4 are read from their callers' code, no run having reached them. Each
 //! front's doc names its callers
 //! by file: the shell, the game file, the launcher; a game's rows crate
 //! names the files. The key map, [`map`], answers `MapVirtualKeyA`'s
@@ -26,9 +29,8 @@
 //! and the chord the page reads in its place.
 //!
 //! Names a game imports that no row serves yet have no front, as 6 names in
-//! `window`: each comes with its first measured caller. USER32's
-//! `GetKeyboardState`, `ReleaseCapture`, `SetCapture` and `SetCursor`;
-//! DINPUT's `DirectInputCreateA` and the 7 methods of its interface and
+//! `window`: each comes with its first measured caller. DINPUT's
+//! `DirectInputCreateA` and the 7 methods of its interface and
 //! device: `CreateDevice`, `SetProperty`, `Acquire`, `GetDeviceState`,
 //! `GetDeviceData`, `SetDataFormat` and `SetCooperativeLevel`, answered
 //! from the same keys when their caller is cut.
@@ -41,8 +43,10 @@
 //! host's pointer is the back's to hide and hold, and unlocked
 //! `SetCursorPos` moves the kept point until the host's pointer moves
 //! again; `GetKeyState` reads the keys as the last pump left them, not as
-//! of the last message taken; a cursor is a handle and nothing more,
-//! drawing being another crate's.
+//! of the last message taken, and `GetKeyboardState` with it; a cursor is
+//! a handle and nothing more, drawing being another crate's; the capture is
+//! kept and answered, and nothing else: the desk sends the pointer's
+//! messages as it did before, and sends no `WM_CAPTURECHANGED`.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.
@@ -86,11 +90,16 @@ pub struct Keys {
     pub locked: bool,
     /// The screen's width and height, which hold the point with no clip.
     pub screen: (i32, i32),
+    /// The window the pointer is captured to, `SetCapture`'s; 0 none.
+    pub capture: u32,
+    /// The cursor's handle, `SetCursor`'s; 0 none, as before the first.
+    pub cursor: u32,
 }
 
 impl Keys {
     /// No key down or toggled, the point at the origin, no clip, the
-    /// count 0, unlocked, on a screen `size` pixels.
+    /// count 0, unlocked, no capture and no cursor, on a screen `size`
+    /// pixels.
     #[must_use]
     pub const fn new(size: (i32, i32)) -> Self {
         Self {
@@ -101,6 +110,8 @@ impl Keys {
             shown: 0,
             locked: false,
             screen: size,
+            capture: 0,
+            cursor: 0,
         }
     }
 

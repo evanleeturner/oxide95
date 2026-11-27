@@ -25,6 +25,10 @@ static CALLS: Calls = Calls {
     get_key_state: "USER32!GetKeyState",
     map_virtual_key: "USER32!MapVirtualKeyA",
     get_focus: "USER32!GetFocus",
+    get_keyboard_state: "USER32!GetKeyboardState",
+    set_capture: "USER32!SetCapture",
+    release_capture: "USER32!ReleaseCapture",
+    set_cursor: "USER32!SetCursor",
 };
 
 static ROW: Row = Row {
@@ -298,6 +302,78 @@ fn show_cursor_counts_and_load_cursor_hands_a_handle() {
             "imp.call c=USER32!ShowCursor a=0 v=ffffffff by=window-input",
             "imp.call c=USER32!ShowCursor a=1 v=0 by=window-input",
             "imp.call c=USER32!LoadCursorA a=0 s=#7f00 v=10020 by=window-input",
+        ]
+    );
+}
+
+/// `GetKeyboardState` writes the 256 keys as the last pump left them:
+/// none at first; then Shift held and `A` pressed and let go, Shift
+/// `0x81` (down, its toggle flipped) and `A` 1 (up, toggled); a key the
+/// back raised after the pump is not read until the next. A reading of
+/// its caller's code, which reads the bytes once a frame after its pump,
+/// not a measurement: no run reached it.
+#[test]
+fn get_keyboard_state_writes_the_keys_as_the_pump_left_them() {
+    let desk = desk();
+    let front = Front::new(&ROW, &desk);
+    let back = desk.screen().back();
+    let mut bytes = [0xff; 256];
+    let lines = debug_lines(|| {
+        assert_eq!(front.get_keyboard_state(&mut bytes), 1);
+        assert_eq!(bytes, [0; 256]);
+        back.hand(key(VK_SHIFT, true));
+        back.hand(key(0x41, true));
+        back.hand(key(0x41, false));
+        desk.pump();
+        back.hand(key(0x42, true));
+        assert_eq!(front.get_keyboard_state(&mut bytes), 1);
+    });
+    let mut expected = [0; 256];
+    expected[usize::from(VK_SHIFT)] = 0x81;
+    expected[0x41] = 1;
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!GetKeyboardState v=1 by=window-input",
+            "imp.call c=USER32!GetKeyboardState o=10,81,41,1 v=1 by=window-input",
+        ]
+    );
+}
+
+/// `SetCapture` answers the window that held the capture, 0 at first;
+/// `ReleaseCapture` lets it go and answers 1, held or not. `SetCursor`
+/// answers the handle before, 0 at first, and keeps 0 as no cursor. A
+/// reading of their caller's code, a window procedure that captures on
+/// activation, lets go on deactivation and answers `WM_SETCURSOR` with no
+/// cursor, not a measurement: no run reached them.
+#[test]
+fn the_capture_and_the_cursor_answer_the_handle_before() {
+    let desk = desk();
+    let front = Front::new(&ROW, &desk);
+    let lines = debug_lines(|| {
+        assert_eq!(front.set_capture(WINDOW), 0);
+        assert_eq!(front.set_capture(WINDOW), WINDOW);
+        assert_eq!(front.release_capture(), 1);
+        assert_eq!(front.release_capture(), 1);
+        assert_eq!(front.set_capture(WINDOW), 0);
+        assert_eq!(front.set_cursor(0), 0);
+        assert_eq!(front.set_cursor(0x0001_0020), 0);
+        assert_eq!(front.set_cursor(0), 0x0001_0020);
+    });
+    assert_eq!(desk.screen().keys().capture, WINDOW);
+    assert_eq!(desk.screen().keys().cursor, 0);
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!SetCapture a=2005e v=0 by=window-input",
+            "imp.call c=USER32!SetCapture a=2005e v=2005e by=window-input",
+            "imp.call c=USER32!ReleaseCapture v=1 by=window-input",
+            "imp.call c=USER32!ReleaseCapture v=1 by=window-input",
+            "imp.call c=USER32!SetCapture a=2005e v=0 by=window-input",
+            "imp.call c=USER32!SetCursor a=0 v=0 by=window-input",
+            "imp.call c=USER32!SetCursor a=10020 v=0 by=window-input",
+            "imp.call c=USER32!SetCursor a=0 v=10020 by=window-input",
         ]
     );
 }

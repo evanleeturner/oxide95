@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 9 fronts: one file's keyboard and pointer calls over its program's
+//! The 13 fronts: one file's keyboard and pointer calls over its program's
 //! [`Desk`], kept beside its back by [`Input`], each answering in the
 //! file's numbers with one `imp.call` line. A polled name pumps the back
 //! first, so it reads the keys as the host left them.
@@ -18,6 +18,8 @@ const MAPVK_VK_TO_CHAR: u32 = 2;
 const ASYNC_DOWN: u32 = 0x8000;
 /// `GetKeyState`'s bits for a key down, the `SHORT` -128; bit 0 its toggle.
 const KEY_DOWN: u32 = 0xff80;
+/// `GetKeyboardState`'s bit for a key down in its byte; bit 0 its toggle.
+const BYTE_DOWN: u8 = 0x80;
 
 /// A cursor's name as `LoadCursorA` is handed it: a resource number below
 /// `0x10000`, or a text.
@@ -189,5 +191,57 @@ impl<'d, S: Screen> Front<'d, S> {
         let focus = self.desk.state().focus;
         self.line(self.file.calls.get_focus, &[], &[], focus);
         focus
+    }
+
+    /// `GetKeyboardState`: 1, the 256 keys written into `into`, each byte
+    /// `0x80` while its key is down, bit 0 its toggle, as the last pump left
+    /// the keys, as `GetKeyState` reads them. The line's `o` is each byte not
+    /// 0, its key then the byte, not all 256. Callers: the game file, once a
+    /// frame after its pump.
+    #[must_use]
+    pub fn get_keyboard_state(&self, into: &mut [u8; 256]) -> u32 {
+        let keys = self.desk.screen().keys();
+        for ((byte, &down), &toggled) in into.iter_mut().zip(&keys.down).zip(&keys.toggled) {
+            *byte = if down { BYTE_DOWN } else { 0 } | u8::from(toggled);
+        }
+        drop(keys);
+        let mut wrote = [0; 512];
+        let mut count = 0;
+        for (key, &byte) in (0u32..).zip(into.iter()).filter(|(_, byte)| **byte != 0) {
+            wrote[count] = key;
+            wrote[count + 1] = u32::from(byte);
+            count += 2;
+        }
+        self.line(self.file.calls.get_keyboard_state, &[], &wrote[..count], 1);
+        1
+    }
+
+    /// `SetCapture`: the window that held the pointer's capture, 0 none; the
+    /// capture `window`'s from now on. Callers: the game file, when its
+    /// window is made active.
+    #[must_use]
+    pub fn set_capture(&self, window: u32) -> u32 {
+        let held = core::mem::replace(&mut self.desk.screen().keys_mut().capture, window);
+        self.line(self.file.calls.set_capture, &[window], &[], held);
+        held
+    }
+
+    /// `ReleaseCapture`: 1, the capture let go, held or not. Callers: the
+    /// game file, when its window is made inactive.
+    #[must_use]
+    pub fn release_capture(&self) -> u32 {
+        self.desk.screen().keys_mut().capture = 0;
+        self.line(self.file.calls.release_capture, &[], &[], 1);
+        1
+    }
+
+    /// `SetCursor`: the cursor's handle before, 0 none; `cursor` the cursor
+    /// from now on, 0 for none shown. Callers: the game file, answering
+    /// `WM_SETCURSOR` with no cursor.
+    #[must_use]
+    pub fn set_cursor(&self, cursor: u32) -> u32 {
+        let held = core::mem::replace(&mut self.desk.screen().keys_mut().cursor, cursor);
+        self.line(self.file.calls.set_cursor, &[cursor], &[], held);
+        held
     }
 }
