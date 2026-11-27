@@ -17,6 +17,7 @@ pub struct Calls {
     pub set_window_pos: &'static str,
     pub adjust_window_rect: &'static str,
     pub get_window_rect: &'static str,
+    pub set_rect: &'static str,
     pub get_window_long: &'static str,
     pub set_window_long: &'static str,
     pub client_to_screen: &'static str,

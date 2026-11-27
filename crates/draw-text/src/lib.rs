@@ -15,7 +15,8 @@
 //! The walls: one face, [`face`], hand-drawn for this crate, takes every face
 //! name; one advance a font, proportional widths a later face's; text drawn
 //! level, escapement and orientation kept and never read; `DrawTextA`'s flags
-//! not in [`format`] drawn as if absent.
+//! not in [`format`] drawn as if absent; a colour drawn on a 16-bit picture
+//! cut to 5-6-5, as `draw`'s pixels are.
 //!
 //! Each call writes one `imp.call` line, as the layer's without the caller,
 //! the text it was given on `s` and never a glyph's pixels; a front reached

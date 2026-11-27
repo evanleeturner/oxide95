@@ -21,8 +21,17 @@ const STOCK_LAST: u32 = 19;
 /// One past `STOCK_LAST`: a memory context's first bitmap, which no caller
 /// can ask for by index.
 const STOCK_BITMAP: u32 = STOCK_LAST + 1;
-/// `BLACK_BRUSH`, a context's other slot before any is selected.
-const STOCK_BRUSH: u32 = 4;
+/// `WHITE_BRUSH`, a context's brush before any is selected, as Microsoft
+/// names a new context's.
+const STOCK_BRUSH: u32 = 0;
+/// `BLACK_PEN`, a context's pen before any is selected.
+const STOCK_PEN: u32 = 7;
+/// The stock pens' indexes: `WHITE_PEN`, `BLACK_PEN`, `NULL_PEN`, `DC_PEN`.
+const STOCK_PENS: [u32; 4] = [6, 7, 8, 19];
+/// `MM_TEXT`, a context's mapping mode before any is set: one unit a pixel.
+const MM_TEXT: u32 = 1;
+/// `MM_ANISOTROPIC`, the last mapping mode.
+const MM_LAST: u32 = 8;
 /// `SYSTEM_FONT`, a context's font before any is selected.
 const STOCK_FONT: u32 = 13;
 /// The stock fonts' indexes: `OEM_FIXED_FONT` to `DEVICE_DEFAULT_FONT`, then
@@ -38,6 +47,20 @@ const MOST_BYTES: u64 = 1 << 30;
 /// The handle of the stock object at `index`.
 const fn stock(index: u32) -> u32 {
     STOCK_BASE + index
+}
+
+/// The `COLORREF` a stock brush or pen draws: `DC_BRUSH` white and `DC_PEN`
+/// black, their colours before any is set; `None` for the null brush and
+/// pen, and for a handle not a stock brush or pen.
+const fn stock_color(object: u32) -> Option<u32> {
+    match object.wrapping_sub(STOCK_BASE) {
+        0 | 6 | 18 => Some(0x00ff_ffff),
+        1 => Some(0x00c0_c0c0),
+        2 => Some(0x0080_8080),
+        3 => Some(0x0040_4040),
+        4 | 7 | 19 => Some(0),
+        _ => None,
+    }
 }
 
 /// One palette: 256 entries, each `0RGB`.
@@ -88,18 +111,45 @@ impl Palette {
         [red, green, blue, 0xff]
     }
 
-    /// The entry at `index` as Windows' `PALETTEENTRY`, flags 0.
+    /// The entry at `index` as Windows' `PALETTEENTRY`, flags 0, which is
+    /// also its `COLORREF`.
     #[must_use]
     pub const fn entry(&self, index: u8) -> u32 {
         let [blue, green, red, _] = self.0[index as usize].to_le_bytes();
         u32::from_le_bytes([red, green, blue, 0])
     }
+
+    /// The index `color`, a `COLORREF`, draws with: `PALETTEINDEX`, high
+    /// byte 1, its low byte; any other, RGB and `PALETTERGB` alike, the entry
+    /// nearest by squared distance, the lowest on a tie. Windows maps plain
+    /// RGB on a palette device to its 20 static colours; the page and the
+    /// desktop have none, so all 256 are searched.
+    #[must_use]
+    pub fn nearest(&self, color: u32) -> u8 {
+        let [red, green, blue, kind] = color.to_le_bytes();
+        if kind == 1 {
+            return red;
+        }
+        let distance = |at: u8| {
+            let [b, g, r, _] = self.zero_rgb(at).to_le_bytes();
+            let square = |one: u8, other: u8| (i32::from(one) - i32::from(other)).pow(2);
+            square(r, red) + square(g, green) + square(b, blue)
+        };
+        (0..=u8::MAX).min_by_key(|at| distance(*at)).unwrap_or(0)
+    }
+}
+
+/// `0RGB` as a `COLORREF`, red in the low byte.
+const fn colorref(zero_rgb: u32) -> u32 {
+    let [blue, green, red, _] = zero_rgb.to_le_bytes();
+    u32::from_le_bytes([red, green, blue, 0])
 }
 
 /// A picture's pixels: `bits` each, `pitch` bytes a row, the rows in memory
 /// top first unless `bottom_up`. An 8-bit pixel is a palette's index; a
 /// 16-bit pixel is a word, low byte first, its colour 5-6-5 red, green,
-/// blue. GDI draws on 8-bit pictures alone.
+/// blue. A blit of a program's bits draws on 8-bit pictures alone; a
+/// pixel, a rectangle and text draw at either depth.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Buffer {
     pub width: u32,
@@ -200,13 +250,48 @@ impl Buffer {
 
     /// Sets the pixel at `x`, `y` to `value`, an 8-bit picture its low byte; it
     /// panics outside the picture, as [`Self::put`].
-    fn set_value(&mut self, x: u32, y: u32, value: u16) {
+    pub fn set_value(&mut self, x: u32, y: u32, value: u16) {
         let at = self.at(x, y);
         let [low, high] = value.to_le_bytes();
         self.pixels[at] = low;
         if self.bits == 16 {
             self.pixels[at + 1] = high;
         }
+    }
+
+    /// The pixel `color`, a `COLORREF`, draws as here: at 8 bits the index
+    /// [`Palette::nearest`] finds in `colors`; at 16 the 5-6-5 word of its
+    /// red, green and blue each cut to its top bits, a `PALETTEINDEX` first
+    /// read through `colors`.
+    #[must_use]
+    pub fn value_of(&self, color: u32, colors: &Palette) -> u16 {
+        if self.bits != 16 {
+            return u16::from(colors.nearest(color));
+        }
+        let [kind, low] = [color >> 24, color & 0xff];
+        let rgb = if kind == 1 {
+            colors.entry(u8::try_from(low).unwrap_or(0))
+        } else {
+            color
+        };
+        let [red, green, blue, _] = rgb.to_le_bytes();
+        (u16::from(red >> 3) << 11) | (u16::from(green >> 2) << 5) | u16::from(blue >> 3)
+    }
+
+    /// The pixel at `x`, `y` as a `COLORREF`: an index's entry in `colors`,
+    /// a 5-6-5 word each part widened by its own top bits; `None` outside
+    /// the picture.
+    #[must_use]
+    pub fn color_at(&self, x: u32, y: u32, colors: &Palette) -> Option<u32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let value = self.value(x, y);
+        Some(if self.bits == 16 {
+            colorref(five_six_five(value))
+        } else {
+            colors.entry(u8::try_from(value).unwrap_or(0))
+        })
     }
 
     /// The low 32 bits of the pixels' address, the number a program is
@@ -457,8 +542,8 @@ impl<B: Back> Back for &B {
     }
 }
 
-/// One context: the window it draws on, or a memory context's buffer, and
-/// what it has selected.
+/// One context: the window it draws on, or a memory context's buffer, what
+/// it has selected, and its mapping mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Context {
     /// `Some` a window's (0 the whole screen), whose pixels are the screen.
@@ -467,7 +552,13 @@ struct Context {
     palette: u32,
     /// A font made by [`Easel::create_font`], or a stock font.
     font: u32,
-    other: u32,
+    /// A stock brush, or another stock object no slot below names.
+    brush: u32,
+    /// A stock pen.
+    pen: u32,
+    /// `SetMapMode`'s mode, kept and never read: every context draws in
+    /// pixels.
+    mode: u32,
 }
 
 /// What a handle names, past the contexts and the stock.
@@ -485,7 +576,8 @@ enum Slot {
     Bitmap,
     Palette,
     Font,
-    Other,
+    Brush,
+    Pen,
 }
 
 struct State {
@@ -537,7 +629,11 @@ impl State {
 
     fn selected(&self, object: u32) -> bool {
         self.contexts.values().any(|c| {
-            c.bitmap == object || c.palette == object || c.font == object || c.other == object
+            c.bitmap == object
+                || c.palette == object
+                || c.font == object
+                || c.brush == object
+                || c.pen == object
         })
     }
 }
@@ -732,7 +828,9 @@ impl<B: Back> Easel<B> {
                 bitmap: stock(STOCK_BITMAP),
                 palette: stock(STOCK_PALETTE),
                 font: stock(STOCK_FONT),
-                other: stock(STOCK_BRUSH),
+                brush: stock(STOCK_BRUSH),
+                pen: stock(STOCK_PEN),
+                mode: MM_TEXT,
             },
         );
         handle
@@ -829,9 +927,9 @@ impl<B: Back> Easel<B> {
         count
     }
 
-    /// Selects `object` into `dc`, a bitmap, a palette, a font or another
-    /// stock object each in its own slot; the one it had, 0 for no such
-    /// context, or for no such object.
+    /// Selects `object` into `dc`, a bitmap, a palette, a font, a pen or
+    /// another stock object, a brush, each in its own slot; the one it had, 0
+    /// for no such context, or for no such object.
     pub fn select(&self, dc: u32, object: u32) -> u32 {
         let state = &mut *self.state.borrow_mut();
         let slot = match state.objects.get(&object) {
@@ -841,7 +939,8 @@ impl<B: Back> Easel<B> {
             None if object == stock(STOCK_BITMAP) => Slot::Bitmap,
             None if object == stock(STOCK_PALETTE) => Slot::Palette,
             None if STOCK_FONTS.iter().any(|index| stock(*index) == object) => Slot::Font,
-            None if (STOCK_BASE..FIRST).contains(&object) => Slot::Other,
+            None if STOCK_PENS.iter().any(|index| stock(*index) == object) => Slot::Pen,
+            None if (STOCK_BASE..FIRST).contains(&object) => Slot::Brush,
             None => return 0,
         };
         let Some(context) = state.contexts.get_mut(&dc) else {
@@ -851,7 +950,8 @@ impl<B: Back> Easel<B> {
             Slot::Bitmap => &mut context.bitmap,
             Slot::Palette => &mut context.palette,
             Slot::Font => &mut context.font,
-            Slot::Other => &mut context.other,
+            Slot::Brush => &mut context.brush,
+            Slot::Pen => &mut context.pen,
         };
         core::mem::replace(kept, object)
     }
@@ -875,6 +975,86 @@ impl<B: Back> Easel<B> {
             .contexts
             .get(&dc)
             .map(|context| context.font)
+    }
+
+    /// Sets `dc`'s mapping mode to `mode`; the mode before, `None` for no
+    /// such context or a mode not `MM_TEXT` to `MM_ANISOTROPIC`, nothing set.
+    pub fn map_mode(&self, dc: u32, mode: u32) -> Option<u32> {
+        if !(MM_TEXT..=MM_LAST).contains(&mode) {
+            return None;
+        }
+        let state = &mut *self.state.borrow_mut();
+        let context = state.contexts.get_mut(&dc)?;
+        Some(core::mem::replace(&mut context.mode, mode))
+    }
+
+    /// The pixel at `x`, `y` of `dc`'s pixels as a `COLORREF`, through the
+    /// colours they read through; `None` outside them, for a context holding
+    /// none, or for no such context. Presents nothing.
+    #[must_use]
+    pub fn color_at(&self, dc: u32, x: i32, y: i32) -> Option<u32> {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        let state = self.state.borrow();
+        let buffer = state.pixels(dc)?;
+        let colors = buffer.table.as_ref().unwrap_or(&state.realized);
+        buffer.color_at(x, y, colors)
+    }
+
+    /// Sets the pixel at `x`, `y` of `dc`'s pixels to `color`, a
+    /// `COLORREF`, as [`Buffer::value_of`] draws it; the `COLORREF` it now
+    /// reads, `None` outside the pixels, for a context holding none, or for
+    /// no such context. A window's context is presented, as
+    /// [`Self::draw_on`] presents one.
+    pub fn set_pixel(&self, dc: u32, x: i32, y: i32, color: u32) -> Option<u32> {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        self.draw_on(dc, |buffer, colors| {
+            (x < buffer.width && y < buffer.height).then(|| {
+                buffer.set_value(x, y, buffer.value_of(color, colors));
+                buffer.color_at(x, y, colors).unwrap_or(color)
+            })
+        })
+        .flatten()
+    }
+
+    /// `Rectangle` on `dc`'s pixels: the box from `left`, `top` to just
+    /// before `right`, `bottom`, its sides taken in either order, edged one
+    /// pixel wide in the selected pen's colour and filled with the selected
+    /// brush's, each a stock one; the null pen leaves the edge and draws
+    /// the inside one pixel narrower and shorter, as Windows draws it, and
+    /// the null brush leaves the inside. `None` for a context holding no
+    /// pixels, or for no such context. A window's context is presented.
+    pub fn rectangle(&self, dc: u32, [left, top, right, bottom]: [i32; 4]) -> Option<()> {
+        let (brush, pen) = {
+            let state = self.state.borrow();
+            let context = state.contexts.get(&dc)?;
+            (stock_color(context.brush), stock_color(context.pen))
+        };
+        let (left, right) = (i64::from(left.min(right)), i64::from(left.max(right)));
+        let (top, bottom) = (i64::from(top.min(bottom)), i64::from(top.max(bottom)));
+        let (right, bottom) = if pen.is_none() {
+            (right - 1, bottom - 1)
+        } else {
+            (right, bottom)
+        };
+        self.draw_on(dc, |buffer, colors| {
+            let within = |from: i64, to: i64, whole: u32| {
+                from.clamp(0, i64::from(whole))..to.clamp(0, i64::from(whole))
+            };
+            let (brush, pen) = (
+                brush.map(|color| buffer.value_of(color, colors)),
+                pen.map(|color| buffer.value_of(color, colors)),
+            );
+            for y in within(top, bottom, buffer.height) {
+                for x in within(left, right, buffer.width) {
+                    let edge = x == left || x == right - 1 || y == top || y == bottom - 1;
+                    let value = if edge && pen.is_some() { pen } else { brush };
+                    if let (Some(value), Ok(x), Ok(y)) = (value, u32::try_from(x), u32::try_from(y))
+                    {
+                        buffer.set_value(x, y, value);
+                    }
+                }
+            }
+        })
     }
 
     /// The pixels `dc` draws on and the colours they read through, the

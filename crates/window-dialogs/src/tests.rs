@@ -59,6 +59,7 @@ static WINDOW_ROW: WindowRow = WindowRow {
         set_window_pos: "a",
         adjust_window_rect: "a",
         get_window_rect: "a",
+        set_rect: "a",
         get_window_long: "a",
         set_window_long: "a",
         client_to_screen: "a",

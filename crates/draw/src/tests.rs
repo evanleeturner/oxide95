@@ -37,6 +37,11 @@ static CALLS: Calls = Calls {
     begin_paint: "USER32!BeginPaint",
     end_paint: "USER32!EndPaint",
     validate_rect: "USER32!ValidateRect",
+    create_dc: "GDI32!CreateDCA",
+    set_map_mode: "GDI32!SetMapMode",
+    rectangle: "GDI32!Rectangle",
+    get_pixel: "GDI32!GetPixel",
+    set_pixel: "GDI32!SetPixel",
 };
 
 static ROW: Row = Row {
@@ -68,7 +73,7 @@ fn rig() -> (Easel<Page>, Desk<Host>) {
     (Easel::new(Page::new(), 0x280, 0x1e0), desk)
 }
 
-/// 23 fronts, the crate's doc naming them and another game's 7.
+/// 28 fronts, the crate's doc naming them, and another game's 2.
 #[test]
 fn every_name_placed_in_the_crate_doc() {
     let doc = include_str!("lib.rs");
@@ -878,4 +883,156 @@ fn a_depth_but_8_or_16_is_refused_and_gdi_blits_8_bits_alone() {
         easel.blit(easel.window_context(0), whole, from, whole),
         None
     );
+}
+
+/// An 8-by-8 top-down 8-bit section's header.
+const SMALL: Header = Header([0x28, 8, 0xffff_fff8, 0x8_0001, 0, 0, 0, 0, 0, 0]);
+
+/// A memory context holding an 8-by-8 section whose table is black, white
+/// and red, every pixel red; the context and the section.
+fn small_section(
+    easel: &Easel<Page>,
+    front: &Front<'_, Page, Desk<Host>>,
+    window_dc: u32,
+) -> (u32, u32) {
+    let memory = front.create_compatible_dc(window_dc);
+    let mut bits = 0;
+    let table = [0, 0x00ff_ffff, 0x00ff_0000];
+    let section = front.create_dib_section(window_dc, 0, 0, 0, SMALL, &table, &mut bits);
+    let _ = front.select_object(memory, section);
+    easel.with_buffer(section, |buffer| buffer.pixels.fill(2));
+    (memory, section)
+}
+
+/// `CreateDCA` serves the driver `DISPLAY`, case ignored, a context on the
+/// whole screen that draws as `GetDC`'s for window 0 does; any other driver
+/// or a null one answers 0. Read from the callers' code: the game file
+/// names `DISPLAY` and 3 nulls.
+#[test]
+fn create_dc_serves_the_display_alone() {
+    let (easel, desk) = rig();
+    let front = Front::new(&ROW, &easel, &desk);
+    let mut dc = 0;
+    let lines = debug_lines(|| dc = front.create_dc(Some(b"DISPLAY\0junk"), [0; 3]));
+    assert_ne!(dc, 0);
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=GDI32!CreateDCA a=0,0,0 s=DISPLAY v={dc:x} by=draw"
+        )]
+    );
+    assert_ne!(front.create_dc(Some(b"display"), [0; 3]), 0);
+    assert_eq!(front.create_dc(Some(b"WINSPOOL"), [0; 3]), 0);
+    assert_eq!(front.create_dc(None, [0; 3]), 0);
+    assert_eq!(front.rectangle(dc, [0, 0, 2, 2]), 1);
+    assert_eq!(front.delete_dc(dc), 1);
+}
+
+/// `SetMapMode` answers the mode before, `MM_TEXT` for a fresh context; a
+/// mode past 8, 0 and no context answer 0 and set nothing.
+#[test]
+fn set_map_mode_answers_the_mode_before() {
+    let (easel, desk) = rig();
+    let front = Front::new(&ROW, &easel, &desk);
+    let dc = front.get_dc(WINDOW);
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.set_map_mode(dc, 8));
+    assert_eq!(answer, 1);
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=GDI32!SetMapMode a={dc:x},8 v=1 by=draw"
+        )]
+    );
+    assert_eq!(front.set_map_mode(dc, 9), 0);
+    assert_eq!(front.set_map_mode(dc, 0), 0);
+    assert_eq!(front.set_map_mode(dc, 1), 8);
+    assert_eq!(front.set_map_mode(dc + 99, 1), 0);
+}
+
+/// `Rectangle` edges its box in the pen and fills it with the brush, right
+/// and bottom left out; the null pen draws the inside one narrower and
+/// shorter; a fresh context's pen is black and its brush white, at 16 bits
+/// as at 8. Read from Microsoft's description: no run reached it.
+#[test]
+fn rectangle_edges_with_the_pen_and_fills_with_the_brush() {
+    let (easel, desk) = rig();
+    let front = Front::new(&ROW, &easel, &desk);
+    let window_dc = front.get_dc(WINDOW);
+    let (memory, section) = small_section(&easel, &front, window_dc);
+    let fill_red = || easel.with_buffer(section, |buffer| buffer.pixels.fill(2));
+    let _ = front.select_object(memory, front.get_stock_object(4));
+    assert_eq!(front.select_object(memory, front.get_stock_object(6)), 0x87);
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.rectangle(memory, [1, 1, 5, 4]));
+    assert_eq!(answer, 1);
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=GDI32!Rectangle a={memory:x},1,1,5,4 v=1 by=draw"
+        )]
+    );
+    let at = |x, y| easel.with_buffer(section, |buffer| buffer.pixel(x, y));
+    assert_eq!(
+        [at(0, 0), at(1, 1), at(4, 3), at(2, 2), at(5, 1), at(1, 4)],
+        [Some(2), Some(1), Some(1), Some(0), Some(2), Some(2)]
+    );
+    fill_red();
+    assert_eq!(front.select_object(memory, front.get_stock_object(8)), 0x86);
+    assert_eq!(front.rectangle(memory, [5, 4, 1, 1]), 1);
+    assert_eq!(
+        [at(1, 1), at(3, 2), at(4, 1), at(1, 3)],
+        [Some(0), Some(0), Some(2), Some(2)]
+    );
+    assert_eq!(front.rectangle(memory + 99, [0, 0, 1, 1]), 0);
+    assert!(easel.resize_screen_bits(4, 3, 16));
+    assert_eq!(front.rectangle(window_dc, [0, 0, 4, 3]), 1);
+    let word = |x: usize, y: usize| {
+        easel.with_screen(|screen| {
+            let at = y * screen.pitch as usize + 2 * x;
+            u16::from_le_bytes([screen.pixels[at], screen.pixels[at + 1]])
+        })
+    };
+    assert_eq!(
+        [word(0, 0), word(1, 1), word(2, 1), word(3, 2)],
+        [0, 0xffff, 0xffff, 0]
+    );
+}
+
+/// `SetPixel` answers the colour the pixel now reads: at 16 bits each part
+/// cut to 5-6-5 and widened again, which `GetPixel` reads back and a second
+/// `SetPixel` of it writes the same word; at 8 bits the nearest entry. A
+/// pixel outside answers `CLR_INVALID`, each. Read from Microsoft's
+/// description: no run reached it.
+#[test]
+fn set_pixel_answers_what_get_pixel_reads_at_either_depth() {
+    let (easel, desk) = rig();
+    let front = Front::new(&ROW, &easel, &desk);
+    let window_dc = front.get_dc(WINDOW);
+    let (memory, _) = small_section(&easel, &front, window_dc);
+    assert_eq!(front.get_pixel(memory, 0, 0), 0x0000_00ff);
+    assert_eq!(front.set_pixel(memory, 1, 1, 0x00f0_f0f0), 0x00ff_ffff);
+    assert_eq!(front.get_pixel(memory, 1, 1), 0x00ff_ffff);
+    assert_eq!(front.get_pixel(memory, 8, 0), 0xffff_ffff);
+    assert!(easel.resize_screen_bits(4, 3, 16));
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.set_pixel(window_dc, 0, 0, 0x00ff_8040));
+    assert_eq!(answer, 0x00ff_8242);
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=GDI32!SetPixel a={window_dc:x},0,0,ff8040 v=ff8242 by=draw"
+        )]
+    );
+    let word = easel.with_screen(|screen| u16::from_le_bytes([screen.pixels[0], screen.pixels[1]]));
+    assert_eq!(word, 0x441f);
+    assert_eq!(front.get_pixel(window_dc, 0, 0), 0x00ff_8242);
+    assert_eq!(front.set_pixel(window_dc, 0, 0, 0x00ff_8242), 0x00ff_8242);
+    assert_eq!(
+        easel.with_screen(|screen| u16::from_le_bytes([screen.pixels[0], screen.pixels[1]])),
+        0x441f
+    );
+    assert_eq!(front.set_pixel(window_dc, 4, 0, 0), 0xffff_ffff);
+    assert_eq!(front.get_pixel(window_dc, 0xffff_ffff, 0), 0xffff_ffff);
+    assert_eq!(front.get_pixel(window_dc + 99, 0, 0), 0xffff_ffff);
 }

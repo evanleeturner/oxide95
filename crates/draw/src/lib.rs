@@ -11,32 +11,35 @@
 //! keeps it for the page's script, [`native::Native`] paints it on a host's
 //! window, `user32::Window` on a real one under Wine, by GDI32 alone.
 //!
-//! The 23 fronts, in [`front::Front`]: `CreatePalette`, `SelectPalette`,
+//! The 28 fronts, in [`front::Front`]: `CreatePalette`, `SelectPalette`,
 //! `SetPaletteEntries`, `RealizePalette`, `SetDIBColorTable`,
 //! `GetSystemPaletteEntries`, `CreateDIBSection`, `BitBlt`,
 //! `SetDIBitsToDevice`, `StretchDIBits`, `StretchBlt`, `CreateCompatibleDC`,
-//! `DeleteDC`, `DeleteObject`, `SelectObject`, `GetDeviceCaps`,
-//! `GetStockObject`, `GetDC`, `ReleaseDC`, `UpdateWindow`, `BeginPaint`,
-//! `EndPaint` and `ValidateRect`. Each front's doc names its callers by file;
-//! a game's rows crate names the files and each one's answers, [`table::Row`].
+//! `CreateDCA`, `DeleteDC`, `DeleteObject`, `SelectObject`, `GetDeviceCaps`,
+//! `GetStockObject`, `SetMapMode`, `Rectangle`, `GetPixel`, `SetPixel`,
+//! `GetDC`, `ReleaseDC`, `UpdateWindow`, `BeginPaint`, `EndPaint` and
+//! `ValidateRect`. Each front's doc names its callers by file; a game's rows
+//! crate names the files and each one's answers, [`table::Row`].
 //!
-//! Names a game imports that no row serves yet have no front, as 6 names
-//! in `window`: each comes with its first measured caller. Another game's 7:
-//! `GetPixel`, `Rectangle`, `SetPixel`, `CreateDCA`, `GetObjectA`,
-//! `SetMapMode` and `LoadImageA`.
+//! Names a game imports that no row serves yet have no front, as 2 names
+//! in `window`: each comes with its first measured caller. Another game's 2:
+//! `GetObjectA` and `LoadImageA`.
 //!
 //! Each call writes one `imp.call` line, as the layer's without the caller;
 //! a table's entries follow on `draw.table` lines; a present the page never
 //! read is a `draw.drop` line, a host's paint a `draw.present` line.
 //!
-//! The walls, named: every picture is 8 bits; a raster operation not `SRCCOPY`
-//! draws nothing; a usage 1 table reads as the identity, the one measured; a
-//! negative width or height, a mirror, lands nothing; `SetDIBitsToDevice` reads
-//! `bits` from the picture's first row, `start` 0 being the one measured, and
-//! `from_y` from the top whichever way the rows lie; `BeginPaint`'s `rcPaint`
-//! is the whole window; a picture past 1 GiB is refused; on a 64-bit host
-//! [`easel::Buffer::address`] is not a pointer, so a host test writes by
-//! [`easel::Easel::with_buffer`].
+//! The walls, named: a picture a program hands in is 8 bits, the screen and a
+//! surface 8 or 16; a raster operation not `SRCCOPY` draws nothing; a usage 1
+//! table reads as the identity, the one measured; a negative width or height, a
+//! mirror, lands nothing; `SetDIBitsToDevice` reads `bits` from the picture's
+//! first row, `start` 0 being the one measured, and `from_y` from the top
+//! whichever way the rows lie; `BeginPaint`'s `rcPaint` is the whole window; a
+//! rectangle is drawn in a stock pen and brush alone, one pixel wide; a mapping
+//! mode is kept and never read, every context drawing in pixels; `CreateDCA`
+//! serves `DISPLAY` alone, a context on the whole screen; a picture past 1 GiB
+//! is refused; on a 64-bit host [`easel::Buffer::address`] is not a pointer, so
+//! a host test writes by [`easel::Easel::with_buffer`].
 #![cfg_attr(not(test), no_std)]
 
 #[cfg(any(test, feature = "desk"))]

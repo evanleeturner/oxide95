@@ -16,14 +16,15 @@ use draw::front::Windows;
 use window::Numbers;
 
 use crate::sdk::{
-    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDOBJECT,
-    DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED,
-    DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP,
-    DDSCAPS_FRONTBUFFER, DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSD_BACKBUFFERCOUNT,
-    DDSD_CAPS, DDSD_HEIGHT, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_WIDTH, DESC_BACK_COUNT, DESC_BYTES,
-    DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS,
-    DESC_FORMAT_GREEN, DESC_FORMAT_RED, DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
-    DESC_SURFACE, DESC_WIDTH, Desc, FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
+    BLUE_565, DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT,
+    DDERR_DCALREADYCREATED, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE,
+    DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDPF_PALETTEINDEXED8, DDPF_RGB,
+    DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_FRONTBUFFER, DDSCAPS_PRIMARYSURFACE,
+    DDSCAPS_SYSTEMMEMORY, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT, DDSD_PITCH,
+    DDSD_PIXELFORMAT, DDSD_WIDTH, DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS,
+    DESC_FORMAT_BITS, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS, DESC_FORMAT_GREEN, DESC_FORMAT_RED,
+    DESC_FORMAT_SIZE, DESC_HEIGHT, DESC_PITCH, DESC_SIZE, DESC_SURFACE, DESC_WIDTH, Desc,
+    FORMAT_BYTES, GREEN_565, RED_565, SRCCOPY,
 };
 use crate::table::Row;
 
@@ -45,6 +46,8 @@ struct Surface {
     pixels: Pixels,
     /// The context a blit reaches it through.
     dc: u32,
+    /// The context `GetDC` lent, 0 while none is out.
+    lent: u32,
     caps: u32,
     refs: u32,
     /// A root's backs, the next to show first.
@@ -202,6 +205,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         Some(self.keep(Surface {
             pixels: Pixels::Bitmap(handle),
             dc,
+            lent: 0,
             caps,
             refs: 1,
             chain: Vec::new(),
@@ -228,6 +232,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         Ok(self.keep(Surface {
             pixels: Pixels::Screen,
             dc: self.easel.window_context(0),
+            lent: 0,
             caps: caps | front,
             refs: 1,
             chain,
@@ -243,6 +248,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             return;
         };
         self.easel.delete_context(gone.dc);
+        self.easel.delete_context(gone.lent);
         if let Pixels::Bitmap(handle) = gone.pixels {
             self.easel.delete_object(handle);
         }
@@ -724,13 +730,6 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         self.copy(dc, pixels, to, source)
     }
 
-    /// Whether both pictures are 8 bits, the one depth `BltFast` copies.
-    fn eight_bits(&self, one: Pixels, other: Pixels) -> bool {
-        [one, other]
-            .into_iter()
-            .all(|pixels| self.lend(pixels, |buffer| buffer.bits) == Some(8))
-    }
-
     /// Whether both pictures are of one depth, 8 or 16 bits, the depths the
     /// easel's blit copies.
     fn one_depth(&self, one: Pixels, other: Pixels) -> bool {
@@ -768,7 +767,10 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
     /// `BltFast`: `from` of `source` at `x`, `y`, unscaled; onto itself nothing
     /// and 0, the 1,626 the trace held. A target that is the primary presents.
     /// `DDERR_UNSUPPORTED` for any flag but `DDBLTFAST_WAIT`, a colour key, or a
-    /// copy not 8 bits on both sides; `DDERR_INVALIDOBJECT` for no such surface.
+    /// copy not of one depth, 8 or 16 bits, on both sides;
+    /// `DDERR_INVALIDOBJECT` for no such surface. No run measured a 16-bit
+    /// copy: its caller's code, a font made on an off-screen surface, saves
+    /// that surface onto the back before and puts it back after.
     #[must_use]
     pub fn blt_fast(
         &self,
@@ -801,7 +803,7 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
         if target == source {
             return DD_OK;
         }
-        if !self.eight_bits(pixels, from_pixels) {
+        if !self.one_depth(pixels, from_pixels) {
             return DDERR_UNSUPPORTED;
         }
         let Some(from_whole) = self.size(from_pixels) else {
@@ -817,6 +819,70 @@ impl<'e, B: Back, W: Windows> Surfaces<'e, B, W> {
             Some(()) => DD_OK,
             None => DDERR_INVALIDOBJECT,
         }
+    }
+
+    /// `GetDC`: 0, `out` a context of its own on the surface's pixels, as
+    /// `draw`'s fronts draw on one: the screen's for the primary, a memory
+    /// context holding the surface's bitmap for any other, each with a fresh
+    /// context's selections and mode. `DDERR_DCALREADYCREATED` while one is
+    /// out, `DDERR_INVALIDOBJECT` for no such surface; `out` then left. No
+    /// run reached it: its callers' code draws text and one pixel through
+    /// the context and reads the pixels back by `Lock`.
+    #[must_use]
+    pub fn get_dc(&self, surface: u32, out: &mut u32) -> u32 {
+        let call = "IDirectDrawSurface::GetDC";
+        let found = {
+            let state = self.state.borrow();
+            state
+                .surfaces
+                .get(&surface)
+                .map(|kept| (kept.pixels, kept.lent))
+        };
+        let answer = match found {
+            None => DDERR_INVALIDOBJECT,
+            Some((_, lent)) if lent != 0 => DDERR_DCALREADYCREATED,
+            Some((pixels, _)) => {
+                let dc = match pixels {
+                    Pixels::Screen => self.easel.window_context(0),
+                    Pixels::Bitmap(handle) => {
+                        let dc = self.easel.memory_context();
+                        self.easel.select(dc, handle);
+                        dc
+                    }
+                };
+                if let Some(kept) = self.state.borrow_mut().surfaces.get_mut(&surface) {
+                    kept.lent = dc;
+                }
+                *out = dc;
+                DD_OK
+            }
+        };
+        let wrote = if answer == DD_OK { &[*out][..] } else { &[] };
+        self.line(call, &[surface], wrote, answer);
+        answer
+    }
+
+    /// `ReleaseDC`: 0, the context `GetDC` lent let go. `DDERR_INVALIDPARAMS`
+    /// for a context it did not lend, or none out; `DDERR_INVALIDOBJECT` for
+    /// no such surface. No run reached it, as [`Self::get_dc`].
+    #[must_use]
+    pub fn release_dc(&self, surface: u32, dc: u32) -> u32 {
+        let answer = {
+            let mut state = self.state.borrow_mut();
+            match state.surfaces.get_mut(&surface) {
+                None => DDERR_INVALIDOBJECT,
+                Some(kept) if kept.lent == 0 || kept.lent != dc => DDERR_INVALIDPARAMS,
+                Some(kept) => {
+                    kept.lent = 0;
+                    DD_OK
+                }
+            }
+        };
+        if answer == DD_OK {
+            self.easel.delete_context(dc);
+        }
+        self.line("IDirectDrawSurface::ReleaseDC", &[surface, dc], &[], answer);
+        answer
     }
 
     /// `SetPalette`: 0, `palette` attached and counted, the one it had let go; on

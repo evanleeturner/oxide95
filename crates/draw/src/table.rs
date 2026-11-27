@@ -29,6 +29,11 @@ pub struct Calls {
     pub begin_paint: &'static str,
     pub end_paint: &'static str,
     pub validate_rect: &'static str,
+    pub create_dc: &'static str,
+    pub set_map_mode: &'static str,
+    pub rectangle: &'static str,
+    pub get_pixel: &'static str,
+    pub set_pixel: &'static str,
 }
 
 /// How a file's pictures reach its window.

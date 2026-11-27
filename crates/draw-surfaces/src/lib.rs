@@ -10,29 +10,31 @@
 //! [`table::Row`] is one file's facts, kept in its game's rows crate; [`sdk`]
 //! is `ddraw.h`'s numbers.
 //!
-//! The 21 fronts: `DirectDrawCreate`; the object's `SetCooperativeLevel`,
+//! The 23 fronts: `DirectDrawCreate`; the object's `SetCooperativeLevel`,
 //! `SetDisplayMode`, `GetCaps`, `CreateSurface`, `CreatePalette`,
 //! `RestoreDisplayMode`, `Release`; the palette's `SetEntries`, `Release`; the
 //! surface's `GetAttachedSurface`, `GetSurfaceDesc`, `Lock`, `Unlock`, `IsLost`,
-//! `Restore`, `Flip`, `Blt`, `BltFast`, `SetPalette`, `Release`.
+//! `Restore`, `Flip`, `Blt`, `BltFast`, `GetDC`, `ReleaseDC`, `SetPalette`,
+//! `Release`.
 //!
 //! Every other slot of the 66 answers `DDERR_UNSUPPORTED` with one
 //! `surfaces.absent` line, popping its own arguments, and is never null. Each
-//! comes with its first measured caller. Another game's 3 are among them:
-//! `FlipToGDISurface`, `GetDC` and `ReleaseDC`.
+//! comes with its first measured caller. Another game's one is among them:
+//! `FlipToGDISurface`.
 //!
 //! Each call writes one `imp.call` line, `c` the method as `INTERFACE::NAME`; a
 //! palette's entries follow on `draw.table` lines.
 //!
 //! The walls, named: one object a [`surfaces::Surfaces`]; every surface is the
-//! screen's depth when made, 8 bits or 16 (5-6-5), and a copying blit is 8 bits
-//! alone;
-//! a mode no row lists is refused; `Lock` serves the whole surface alone; a write
-//! through a primary's `Lock` shows at the next present; `IsLost` always answers
-//! 0, nothing here being lost; a colour key and a blit effect are refused; an
-//! interface is kept until its [`com::Com`] goes, so a stale pointer still lands
-//! on a table; on a 64-bit host `lpSurface` is not a pointer, `draw`'s
-//! own wall, so a host test writes by [`surfaces::Surfaces::with_surface`].
+//! screen's depth when made, 8 bits or 16 (5-6-5), and a copying blit is of one
+//! depth on both sides; a context `GetDC` lends draws as `draw`'s, its fronts'
+//! walls its own; a mode no row lists is refused; `Lock` serves the whole
+//! surface alone; a write through a primary's `Lock` shows at the next present;
+//! `IsLost` always answers 0, nothing here being lost; a colour key and a blit
+//! effect are refused; an interface is kept until its [`com::Com`] goes, so a
+//! stale pointer still lands on a table; on a 64-bit host `lpSurface` is not a
+//! pointer, `draw`'s own wall, so a host test writes by
+//! [`surfaces::Surfaces::with_surface`].
 #![cfg_attr(not(test), no_std)]
 
 #[cfg(any(test, feature = "desk"))]

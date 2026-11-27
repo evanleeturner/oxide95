@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 23 fronts: one file's drawing calls over its program's [`Easel`] and
+//! The 28 fronts: one file's drawing calls over its program's [`Easel`] and
 //! its [`Windows`], each answering in the file's numbers with one `imp.call`
 //! line, a palette's or a table's entries on `draw.table` lines behind it. Each
 //! doc names its files: the shell, the game file, the launcher.
@@ -12,7 +12,7 @@
 //! A front that makes a handle has none to give, so it answers 0.
 
 use window::desk::Desk;
-use window::{Numbers, Screen};
+use window::{Bytes, Numbers, Screen};
 
 use crate::easel::{Area, Back, Buffer, Easel, Palette, signed, unsigned};
 use crate::table::Row;
@@ -23,6 +23,12 @@ const SRCCOPY: u32 = 0x00cc_0020;
 const DIB_RGB_COLORS: u32 = 0;
 /// A table's entries a `draw.table` line, the layer's.
 const TABLE_LINE: u32 = 16;
+/// `CLR_INVALID`: `GetPixel`'s and `SetPixel`'s failure.
+const CLR_INVALID: u32 = 0xffff_ffff;
+/// `MM_TEXT`, the mapping mode every context starts in.
+const MM_TEXT: u32 = 1;
+/// The one display driver `CreateDCA` serves.
+const DISPLAY: &[u8] = b"DISPLAY";
 
 /// A `BITMAPINFOHEADER`'s 10 words, as the layer logs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +166,20 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
             (false, Some(from)) => {
                 let from = oxide_trace::__shown!(from);
                 log::debug!(c = call, a:% = a, o:% = o, v:% = v, from:% = from, by = "draw"; "imp.call");
+            }
+        });
+    }
+
+    /// Writes the call's one line with `s`, the name it was given, as
+    /// [`Self::line`] writes one without.
+    fn named_line(&self, call: &str, arguments: &[u32], given: &[u8], answer: u32) {
+        let (a, s) = (Numbers(arguments), Bytes(given));
+        let v = oxide_trace::__shown!(answer);
+        self.windows.quiet(|| match self.from {
+            None => log::debug!(c = call, a:% = a, s:% = s, v:% = v, by = "draw"; "imp.call"),
+            Some(from) => {
+                let from = oxide_trace::__shown!(from);
+                log::debug!(c = call, a:% = a, s:% = s, v:% = v, from:% = from, by = "draw"; "imp.call");
             }
         });
     }
@@ -578,6 +598,97 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
         }
         let answer = u32::from(self.easel.delete_context(dc));
         self.line(call, &[window, dc], &[], answer);
+        answer
+    }
+
+    /// `CreateDCA`: a context on the whole screen for the driver `DISPLAY`,
+    /// ASCII case ignored, as [`Self::get_dc`] makes one for window 0; 0 for
+    /// a null driver or any other, as a driver not installed. `rest`, the
+    /// device's, the port's and the mode's addresses, is shown and not read.
+    /// Callers: the game file, `DISPLAY` and 3 nulls.
+    #[must_use]
+    pub fn create_dc(&self, driver: Option<&[u8]>, rest: [u32; 3]) -> u32 {
+        let call = self.file.calls.create_dc;
+        if self.frozen(call, 0) {
+            return 0;
+        }
+        let named = driver.map(|driver| driver.split(|byte| *byte == 0).next().unwrap_or(&[]));
+        let display = named.is_some_and(|named| named.eq_ignore_ascii_case(DISPLAY));
+        let handle = if display {
+            self.easel.window_context(0)
+        } else {
+            0
+        };
+        self.named_line(call, &rest, named.unwrap_or(&[]), handle);
+        handle
+    }
+
+    /// `SetMapMode`: the mode before, `MM_TEXT` 1 for a context never set;
+    /// 0 for no such context or a mode not 1 to 8, nothing set. The mode is
+    /// kept and never read: every context draws in pixels, `MM_TEXT`'s
+    /// units, the one mode its callers set. Callers: the game file, mode 1.
+    #[must_use]
+    pub fn set_map_mode(&self, dc: u32, mode: u32) -> u32 {
+        let call = self.file.calls.set_map_mode;
+        if self.frozen(call, MM_TEXT) {
+            return MM_TEXT;
+        }
+        let answer = self.easel.map_mode(dc, mode).unwrap_or(0);
+        self.line(call, &[dc, mode], &[], answer);
+        answer
+    }
+
+    /// `Rectangle`: 1, the box drawn as [`Easel::rectangle`] draws it, in
+    /// the selected stock pen and brush; 0 for no such context or one
+    /// holding no pixels. Callers: the game file, `BLACK_BRUSH` over the
+    /// whole screen.
+    #[must_use]
+    pub fn rectangle(&self, dc: u32, edges: [u32; 4]) -> u32 {
+        let call = self.file.calls.rectangle;
+        if self.frozen(call, 1) {
+            return 1;
+        }
+        let drawn = self.easel.rectangle(dc, edges.map(signed)).is_some();
+        let answer = u32::from(drawn);
+        let [left, top, right, bottom] = edges;
+        self.line(call, &[dc, left, top, right, bottom], &[], answer);
+        answer
+    }
+
+    /// `GetPixel`: the pixel at `x`, `y` as a `COLORREF`, as
+    /// [`Easel::color_at`] reads it; `CLR_INVALID` outside the context's
+    /// pixels, for one holding none, for no such context, or met frozen.
+    /// Callers: the game file, pixel 0,0 of a surface's context.
+    #[must_use]
+    pub fn get_pixel(&self, dc: u32, x: u32, y: u32) -> u32 {
+        let call = self.file.calls.get_pixel;
+        if self.frozen(call, CLR_INVALID) {
+            return CLR_INVALID;
+        }
+        let answer = self
+            .easel
+            .color_at(dc, signed(x), signed(y))
+            .unwrap_or(CLR_INVALID);
+        self.line(call, &[dc, x, y], &[], answer);
+        answer
+    }
+
+    /// `SetPixel`: the `COLORREF` the pixel at `x`, `y` now reads, `color`
+    /// drawn as [`Buffer::value_of`] draws it, at 16 bits its parts
+    /// cut and widened again; -1 outside the context's pixels, for one
+    /// holding none, or for no such context; `color`, nothing drawn, met
+    /// frozen. Callers: the game file, pixel 0,0 of a surface's context.
+    #[must_use]
+    pub fn set_pixel(&self, dc: u32, x: u32, y: u32, color: u32) -> u32 {
+        let call = self.file.calls.set_pixel;
+        if self.frozen(call, color) {
+            return color;
+        }
+        let answer = self
+            .easel
+            .set_pixel(dc, signed(x), signed(y), color)
+            .unwrap_or(CLR_INVALID);
+        self.line(call, &[dc, x, y, color], &[], answer);
         answer
     }
 

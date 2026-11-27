@@ -12,11 +12,11 @@ use window::page::Page as Host;
 
 use crate::com::{Com, Interface, ObjectTable, PaletteTable, SurfaceTable, sdk_offset};
 use crate::sdk::{
-    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_INVALIDMODE,
-    DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
-    DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP, DESC_BACK_COUNT,
-    DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH, DESC_SIZE,
-    DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, FX_COLOUR, FX_ROP, FX_WORDS, SRCCOPY,
+    DD_OK, DDBLT_COLORFILL, DDBLT_ROP, DDBLT_WAIT, DDBLTFAST_WAIT, DDERR_DCALREADYCREATED,
+    DDERR_INVALIDMODE, DDERR_INVALIDOBJECT, DDERR_INVALIDPARAMS, DDERR_NOTFLIPPABLE,
+    DDERR_NOTFOUND, DDERR_OUTOFMEMORY, DDERR_UNSUPPORTED, DDSCAPS_BACKBUFFER, DDSCAPS_FLIP,
+    DESC_BACK_COUNT, DESC_BYTES, DESC_CAPS, DESC_FLAGS, DESC_FORMAT_BITS, DESC_HEIGHT, DESC_PITCH,
+    DESC_SIZE, DESC_SURFACE, DESC_WIDTH, DESC_WORDS, Desc, FX_COLOUR, FX_ROP, FX_WORDS, SRCCOPY,
 };
 use crate::surfaces::Surfaces;
 use crate::table::Row;
@@ -81,7 +81,7 @@ fn shown(parts: &Parts) -> u8 {
     parts.easel.shown().pixels[0]
 }
 
-/// 21 fronts, the crate's doc naming them and another game's 3.
+/// 23 fronts, the crate's doc naming them, and another game's one.
 #[test]
 fn every_name_placed_in_the_crate_doc() {
     let doc = include_str!("lib.rs");
@@ -883,7 +883,8 @@ fn a_program_walks_the_tables() {
     type NewPalette = unsafe extern "system" fn(This, u32, *const u32, *mut This, u32) -> u32;
     type SetPalette = unsafe extern "system" fn(This, This) -> u32;
     type Entries = unsafe extern "system" fn(This, u32, u32, u32, *const u32) -> u32;
-    type Absent = unsafe extern "system" fn(This, u32) -> u32;
+    type GetDc = unsafe extern "system" fn(This, *mut u32) -> u32;
+    type ReleaseDc = unsafe extern "system" fn(This, u32) -> u32;
     let (com, object) = com();
     // SAFETY: each `transmute` gives a slot the type `ddraw.h` declares, which
     // `every_slot_stands_at_its_sdk_offset_with_its_arguments` holds; each pointer
@@ -938,12 +939,16 @@ fn a_program_walks_the_tables() {
         let set_entries: Entries = core::mem::transmute(slot(palette, 0x18));
         let colours = [0x0000_00ff_u32; 256];
         assert_eq!(set_entries(palette, 0, 0, 256, colours.as_ptr()), DD_OK);
-        // Another game's `GetDC` and the object's own `AddRef`: stubs, never null.
-        let get_dc: Absent = core::mem::transmute(slot(primary, 0x44));
+        // `GetDC` and `ReleaseDC` as a font maker calls them, a null place
+        // refused; the palette's own `AddRef` a stub, never null.
+        let get_dc: GetDc = core::mem::transmute(slot(primary, 0x44));
+        let release_dc: ReleaseDc = core::mem::transmute(slot(primary, 0x68));
+        let mut dc = 0;
+        assert_eq!(get_dc(primary, core::ptr::null_mut()), DDERR_INVALIDPARAMS);
+        assert_eq!(get_dc(primary, &raw mut dc), DD_OK);
+        assert_ne!(dc, 0);
+        assert_eq!(release_dc(primary, dc), DD_OK);
         let mut answer = 0;
-        let lines = debug_lines(|| answer = get_dc(primary, 0));
-        assert_eq!(answer, DDERR_UNSUPPORTED);
-        assert_eq!(lines, ["surfaces.absent c=IDirectDrawSurface i=44"]);
         let add_ref: Lost = core::mem::transmute(slot(palette, 0x04));
         let lines = debug_lines(|| answer = add_ref(palette));
         assert_eq!(answer, DDERR_UNSUPPORTED);
@@ -980,12 +985,12 @@ fn a_row_names_its_own_refusal() {
 
 /// A 16-bit mode: the screen and the surfaces made after it are 16 bits, the
 /// pitch twice the width, the format 5-6-5 with no palette; a colour fill
-/// writes the colour's low word; a `Blt` copy between 16-bit surfaces lands,
-/// a `BltFast` copy is still refused.
+/// writes the colour's low word; a `BltFast` copy and a `Blt` copy between
+/// 16-bit surfaces land.
 #[test]
 fn a_16_bit_mode_makes_16_bit_surfaces() {
     use crate::sdk::{DDBLT_COLORFILL, DDPF_RGB, DESC_FORMAT_BLUE, DESC_FORMAT_FLAGS};
-    use crate::sdk::{DDERR_UNSUPPORTED, DESC_FORMAT_GREEN, DESC_FORMAT_RED};
+    use crate::sdk::{DESC_FORMAT_GREEN, DESC_FORMAT_RED};
     let parts = parts();
     let surfaces = &parts.surfaces;
     assert_eq!(surfaces.set_display_mode(64, 32, 16), DD_OK);
@@ -1002,9 +1007,70 @@ fn a_16_bit_mode_makes_16_bit_surfaces() {
     assert_eq!(filled, DD_OK);
     assert_eq!(parts.easel.shown().pixels[..4], [0xe0, 0x07, 0xe0, 0x07]);
     let fast = surfaces.blt_fast((primary, 0, 0), back, None, 0);
-    assert_eq!(fast, DDERR_UNSUPPORTED);
+    assert_eq!(fast, DD_OK);
+    assert_eq!(parts.easel.shown().pixels[..4], [0; 4]);
     let back_filled = surfaces.blt(back, None, (0, None), DDBLT_COLORFILL, 0xf800, 0);
     assert_eq!(back_filled, DD_OK);
     assert_eq!(surfaces.blt(primary, None, (back, None), 0, 0, 0), DD_OK);
     assert_eq!(parts.easel.shown().pixels[..4], [0x00, 0xf8, 0x00, 0xf8]);
+}
+
+/// `GetDC` lends a context on the surface's own pixels: a pixel `draw` sets
+/// through it is the word `Lock` reads back, on an off-screen surface and on
+/// the primary, the screen. A second `GetDC` before the `ReleaseDC` is
+/// refused; a `ReleaseDC` of a context not lent is refused; a released one
+/// is gone. Read from the callers' code: no run reached either.
+#[test]
+fn get_dc_lends_a_context_on_the_surfaces_pixels() {
+    let parts = parts();
+    let surfaces = &parts.surfaces;
+    assert_eq!(surfaces.set_display_mode(64, 32, 16), DD_OK);
+    let (primary, _) = chain(surfaces);
+    let source = off_screen(surfaces);
+    let mut dc = 0;
+    let lines = debug_lines(|| assert_eq!(surfaces.get_dc(source, &mut dc), DD_OK));
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=IDirectDrawSurface::GetDC a={source:x} o={dc:x} v=0 by=draw-surfaces"
+        )]
+    );
+    assert_eq!(
+        parts.easel.set_pixel(dc, 1, 0, 0x00ff_0000),
+        Some(0x00ff_0000)
+    );
+    assert_eq!(bytes(surfaces, source)[2..4], [0x1f, 0x00]);
+    let mut again = 7;
+    assert_eq!(surfaces.get_dc(source, &mut again), DDERR_DCALREADYCREATED);
+    assert_eq!(again, 7);
+    assert_eq!(surfaces.release_dc(source, dc + 1), DDERR_INVALIDPARAMS);
+    let lines = debug_lines(|| assert_eq!(surfaces.release_dc(source, dc), DD_OK));
+    assert_eq!(
+        lines,
+        [format!(
+            "imp.call c=IDirectDrawSurface::ReleaseDC a={source:x},{dc:x} v=0 by=draw-surfaces"
+        )]
+    );
+    assert_eq!(
+        parts.easel.set_pixel(dc, 0, 0, 0),
+        None,
+        "the context is gone"
+    );
+    assert_eq!(surfaces.release_dc(source, dc), DDERR_INVALIDPARAMS);
+    let mut screen_dc = 0;
+    assert_eq!(surfaces.get_dc(primary, &mut screen_dc), DD_OK);
+    assert_eq!(
+        parts.easel.set_pixel(screen_dc, 0, 0, 0x00ff_ffff),
+        Some(0x00ff_ffff)
+    );
+    assert_eq!(parts.easel.shown().pixels[..2], [0xff, 0xff]);
+    assert_eq!(surfaces.release_dc(primary, screen_dc), DD_OK);
+    assert_eq!(surfaces.get_dc(99, &mut dc), DDERR_INVALIDOBJECT);
+    assert_eq!(surfaces.release_dc(99, dc), DDERR_INVALIDOBJECT);
+    assert_eq!(surfaces.get_dc(source, &mut dc), DD_OK);
+    assert_eq!(
+        surfaces.release_surface(source),
+        0,
+        "a lent context goes with its surface"
+    );
 }

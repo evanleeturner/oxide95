@@ -24,6 +24,7 @@ static CALLS: Calls = Calls {
     set_window_pos: "USER32!SetWindowPos",
     adjust_window_rect: "USER32!AdjustWindowRect",
     get_window_rect: "USER32!GetWindowRect",
+    set_rect: "USER32!SetRect",
     get_window_long: "USER32!GetWindowLongA",
     set_window_long: "USER32!SetWindowLongA",
     client_to_screen: "USER32!ClientToScreen",
@@ -898,6 +899,35 @@ fn set_window_text_renames_what_find_window_reads() {
     assert_eq!(front.find_window(None, Some(&b"Test"[..])), 0);
     assert_eq!(front.find_window(None, Some(&b"Gone"[..])), handle);
     assert_eq!(front.set_window_text(handle + 4, b"Gone"), 0);
+}
+
+/// `SetRect` writes the 4 edges as given, a right left of its left kept so;
+/// 0 and nothing written for a null rectangle.
+#[test]
+fn set_rect_writes_the_edges_as_given() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let edges = Rect {
+        left: 0x280,
+        top: 0,
+        right: -1,
+        bottom: 0x1e0,
+    };
+    let mut rect = Rect {
+        left: 7,
+        top: 7,
+        right: 7,
+        bottom: 7,
+    };
+    let mut answer = 0;
+    let lines = debug_lines(|| answer = front.set_rect(Some(&mut rect), edges));
+    assert_eq!(answer, 1);
+    assert_eq!(rect, edges);
+    assert_eq!(
+        lines,
+        ["imp.call c=USER32!SetRect a=280,0,ffffffff,1e0 o=280,0,ffffffff,1e0 v=1 by=window"]
+    );
+    assert_eq!(front.set_rect(None, edges), 0);
 }
 
 /// A timer's message names no window and holds its procedure in `l`: USER32

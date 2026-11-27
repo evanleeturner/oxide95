@@ -48,6 +48,7 @@ static WINDOW_CALLS: WindowCalls = WindowCalls {
     set_window_pos: "USER32!SetWindowPos",
     adjust_window_rect: "USER32!AdjustWindowRect",
     get_window_rect: "USER32!GetWindowRect",
+    set_rect: "USER32!SetRect",
     get_window_long: "USER32!GetWindowLongA",
     set_window_long: "USER32!SetWindowLongA",
     client_to_screen: "USER32!ClientToScreen",

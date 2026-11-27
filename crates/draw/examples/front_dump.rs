@@ -61,6 +61,11 @@ static CALLS: Calls = Calls {
     begin_paint: "USER32!BeginPaint",
     end_paint: "USER32!EndPaint",
     validate_rect: "USER32!ValidateRect",
+    create_dc: "GDI32!CreateDCA",
+    set_map_mode: "GDI32!SetMapMode",
+    rectangle: "GDI32!Rectangle",
+    get_pixel: "GDI32!GetPixel",
+    set_pixel: "GDI32!SetPixel",
 };
 
 static ROW: Row = Row {

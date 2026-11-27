@@ -11,28 +11,29 @@
 //! Windows type. The backs: a page's, `page::Page`; a host's, through
 //! winit, `native::Native`. On the Win32 target, `user32`: no desk at all,
 //! each front the real `USER32`'s call, its windows and queue Wine's own.
-//! `GetUpdateRect`, `UpdateWindow`, `GetMessageA`, `ShowWindowAsync` and
-//! `SetWindowTextA` have the desk's front alone: their `user32` fronts come
-//! with their first measured run under Wine.
+//! `GetUpdateRect`, `UpdateWindow`, `GetMessageA`, `ShowWindowAsync`,
+//! `SetWindowTextA` and `SetRect` have the desk's front alone: their
+//! `user32` fronts come with their first measured run under Wine.
 //!
 //! The fit a picture is shown at on a larger surface, [`Fit`], is this
 //! crate's: the drawing crate shows its picture by it, and a host's back
 //! places the pointer by the same rule, through [`PointerFit`].
 //!
-//! The 29 fronts, in [`front::Front`]: windows `RegisterClassA`,
+//! The 30 fronts, in [`front::Front`]: windows `RegisterClassA`,
 //! `CreateWindowExA`, `DestroyWindow`, `FindWindowA`, `LoadIconA`,
 //! `ShowWindow`, `ShowWindowAsync`, `SetWindowTextA`, `SetWindowPos`,
-//! `AdjustWindowRect`, `GetWindowRect`, `GetWindowLongA`, `SetWindowLongA`,
-//! `ClientToScreen`, `ScreenToClient`, `SetFocus` and `GetSystemMetrics`;
+//! `AdjustWindowRect`, `GetWindowRect`, `SetRect`, `GetWindowLongA`,
+//! `SetWindowLongA`, `ClientToScreen`, `ScreenToClient`, `SetFocus` and
+//! `GetSystemMetrics`;
 //! messages `DefWindowProcA`, `PeekMessageA`, `GetMessageA`, `WaitMessage`,
 //! `TranslateMessage`, `DispatchMessageA`, `SendMessageA`, `PostMessageA`,
 //! `PostQuitMessage`, `GetMessageTime`, `GetUpdateRect` and `UpdateWindow`.
 //! Each front's doc names its callers by file: the shell, the game file,
 //! the launcher; a game's rows crate names the files.
 //!
-//! Three names a game imports that no row serves yet have no front, as the
+//! Two names a game imports that no row serves yet have no front, as the
 //! registry's `RegCreateKeyA`: each comes with its first measured caller.
-//! `GetForegroundWindow`, `SetForegroundWindow` and `SetRect`.
+//! `GetForegroundWindow` and `SetForegroundWindow`.
 //! `GetMessageA` blocks until a message comes, which a page's own thread
 //! cannot do; its front answers the one waiting, and -1 when none waits, a
 //! wall a caller that peeks first never meets. A Worker can wait

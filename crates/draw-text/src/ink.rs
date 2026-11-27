@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Ink on a context's pixels: a colour made an index through the colours the
-//! pixels read through, a box filled, and a run of glyphs inked, each clipped
-//! to a box and to the picture, so a wild size costs the pixels that land and
-//! no more.
+//! Ink on a context's pixels: a colour made a pixel through the colours the
+//! pixels read through, an index at 8 bits and a 5-6-5 word at 16, a box
+//! filled, and a run of glyphs inked, each clipped to a box and to the
+//! picture, so a wild size costs the pixels that land and no more.
 
 use draw::easel::{Buffer, Palette};
 
@@ -84,36 +84,29 @@ pub struct Placed {
     pub underline: bool,
 }
 
-/// The index `color`, a `COLORREF`, draws with through `colors`:
-/// `PALETTEINDEX`, high byte 1, its low byte; any other, RGB and `PALETTERGB`
-/// alike, the entry nearest by squared distance, the lowest on a tie.
-/// Windows maps plain RGB on a palette device to its 20 static colours; the
-/// page and the desktop have none, so all 256 are searched.
+/// The index `color`, a `COLORREF`, draws with through `colors` on an 8-bit
+/// picture, [`Palette::nearest`]'s: `PALETTEINDEX`, high byte 1, its low
+/// byte; any other, the entry nearest by squared distance, the lowest on a
+/// tie. Windows maps plain RGB on a palette device to its 20 static colours;
+/// the page and the desktop have none, so all 256 are searched.
 #[must_use]
 pub fn index(color: u32, colors: &Palette) -> u8 {
-    let [red, green, blue, kind] = color.to_le_bytes();
-    if kind == 1 {
-        return red;
-    }
-    let distance = |at: u8| {
-        let [b, g, r, _] = colors.zero_rgb(at).to_le_bytes();
-        let square = |one: u8, other: u8| (i32::from(one) - i32::from(other)).pow(2);
-        square(r, red) + square(g, green) + square(b, blue)
-    };
-    (0..=u8::MAX).min_by_key(|at| distance(*at)).unwrap_or(0)
+    colors.nearest(color)
 }
 
-/// Fills the pixels of `area` inside the picture with `index`.
-pub fn fill(buffer: &mut Buffer, area: Clip, index: u8) {
+/// Fills the pixels of `area` inside the picture with `value`, a pixel at
+/// the picture's depth, [`Buffer::value_of`]'s.
+pub fn fill(buffer: &mut Buffer, area: Clip, value: u16) {
     let inside = area.and(Clip::picture(buffer));
-    inside.each(|x, y| buffer.put(x, y, index));
+    inside.each(|x, y| buffer.set_value(x, y, value));
 }
 
 /// Inks each of `placed` in `cell`'s face, the cells' top at `top`, with
-/// `index`, inside `clip` and the picture: a glyph tested over its own box
-/// widened by the cell's overhang, then the font's underline and strikeout,
-/// or a character's own underline, across its advance, the pen's width tall.
-pub fn ink(buffer: &mut Buffer, cell: Cell, top: i64, placed: &[Placed], index: u8, clip: Clip) {
+/// `value`, a pixel at the picture's depth, inside `clip` and the picture: a
+/// glyph tested over its own box widened by the cell's overhang, then the
+/// font's underline and strikeout, or a character's own underline, across
+/// its advance, the pen's width tall.
+pub fn ink(buffer: &mut Buffer, cell: Cell, top: i64, placed: &[Placed], value: u16, clip: Clip) {
     let inside = clip.and(Clip::picture(buffer));
     let reach = cell.overhang();
     let (height, pen) = (i64::from(cell.height), i64::from(cell.pen));
@@ -127,7 +120,7 @@ pub fn ink(buffer: &mut Buffer, cell: Cell, top: i64, placed: &[Placed], index: 
         };
         around.and(inside).each(|x, y| {
             if cell.inks(glyph.byte, corner, (i64::from(x), i64::from(y))) {
-                buffer.put(x, y, index);
+                buffer.set_value(x, y, value);
             }
         });
         let (from, to) = (glyph.left, glyph.left.saturating_add(glyph.advance));
@@ -138,10 +131,10 @@ pub fn ink(buffer: &mut Buffer, cell: Cell, top: i64, placed: &[Placed], index: 
             bottom: row.saturating_add(pen),
         };
         if cell.underline || glyph.underline {
-            fill(buffer, line(cell.row(top, 7)).and(inside), index);
+            fill(buffer, line(cell.row(top, 7)).and(inside), value);
         }
         if cell.strikeout {
-            fill(buffer, line(cell.row(top, 4)).and(inside), index);
+            fill(buffer, line(cell.row(top, 4)).and(inside), value);
         }
     }
 }

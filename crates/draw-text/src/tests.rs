@@ -695,3 +695,56 @@ fn every_printable_character_inks() {
     let boxes = [0x00, 0x1f, 0x7f, 0x80, 0xff].map(inked);
     assert_eq!(boxes, [32; 5]);
 }
+
+/// The pixels of the box whose index or word is `value`, row by row.
+fn where_inked(
+    buffer: &Buffer,
+    [left, top, right, bottom]: [u32; 4],
+    value: u16,
+) -> Vec<(u32, u32)> {
+    let word = |x: u32, y: u32| {
+        let at = (y * buffer.pitch + x * buffer.bits / 8) as usize;
+        if buffer.bits == 16 {
+            u16::from_le_bytes([buffer.pixels[at], buffer.pixels[at + 1]])
+        } else {
+            u16::from(buffer.pixels[at])
+        }
+    };
+    (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (x, y)))
+        .filter(|(x, y)| word(*x, *y) == value)
+        .collect()
+}
+
+/// On a 16-bit screen `ExtTextOutA` and `DrawTextA` ink the glyphs an 8-bit
+/// screen inks, at the same pixels, each pixel the colour's 5-6-5 word: red
+/// text `0xf800`, `OPAQUE` cells filled with white `0xffff`. Read from
+/// Microsoft's description: no run reached a 16-bit context.
+#[test]
+fn text_inks_the_same_pixels_at_16_bits() {
+    let (easel, desk, text) = rig();
+    let front = Front::new(&ROW, &easel, &text, &desk);
+    let dc = easel.window_context(WINDOW);
+    colours(&easel, dc);
+    let _ = front.set_text_color(dc, 0xff);
+    let _ = front.set_bk_color(dc, 0x00ff_ffff);
+    let draw = || {
+        let _ = front.ext_text_out(dc, [10, 10], 0, None, chars(b"Hi"), None);
+        let mut rect = [10, 24, 60, 40];
+        let _ = front.draw_text(dc, chars(b"Ok"), Some(&mut rect), 0);
+    };
+    draw();
+    let red = easel.with_screen(|buffer| where_inked(buffer, BOXED, 2));
+    let white = easel.with_screen(|buffer| where_inked(buffer, BOXED, 1));
+    assert!(!red.is_empty() && !white.is_empty());
+    assert!(easel.resize_screen_bits(0x280, 0x1e0, 16));
+    draw();
+    assert_eq!(
+        easel.with_screen(|buffer| where_inked(buffer, BOXED, 0xf800)),
+        red
+    );
+    assert_eq!(
+        easel.with_screen(|buffer| where_inked(buffer, BOXED, 0xffff)),
+        white
+    );
+}

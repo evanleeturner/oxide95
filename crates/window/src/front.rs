@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The 29 fronts: one file's window and message calls over its program's
+//! The 30 fronts: one file's window and message calls over its program's
 //! [`Desk`], each answering in the file's numbers with one `imp.call`
 //! line. A procedure is the program's code: a front that calls one is
 //! handed the caller, which runs it by its address.
@@ -760,6 +760,26 @@ impl<'d, S: Screen> Front<'d, S> {
             u32::from(rect.is_some()),
         );
         rect
+    }
+
+    /// `SetRect`: 1, `rect` written with the 4 edges as given, none put in
+    /// order; 0, nothing written, for a null `rect`. No window is read.
+    /// Callers: the game file.
+    #[must_use]
+    pub fn set_rect(&self, rect: Option<&mut Rect>, edges: Rect) -> u32 {
+        let given = [
+            bits(edges.left),
+            bits(edges.top),
+            bits(edges.right),
+            bits(edges.bottom),
+        ];
+        let answer = rect.map_or(0, |rect| {
+            *rect = edges;
+            1
+        });
+        let wrote = if answer == 1 { &given[..] } else { &[] };
+        self.line(self.file.calls.set_rect, &given, &[], wrote, answer);
+        answer
     }
 
     /// `GetUpdateRect`: the whole client area, `(0, 0)` to its width and

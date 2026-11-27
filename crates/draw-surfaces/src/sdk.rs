@@ -3,6 +3,9 @@
 //! lie, by 32-bit word.
 
 pub const DD_OK: u32 = 0;
+/// `MAKE_DDHRESULT(620)`: a surface's context asked for again before its
+/// `ReleaseDC`.
+pub const DDERR_DCALREADYCREATED: u32 = 0x8876_026c;
 /// `MAKE_DDHRESULT(120)`.
 pub const DDERR_INVALIDMODE: u32 = 0x8876_0078;
 /// `MAKE_DDHRESULT(130)`.

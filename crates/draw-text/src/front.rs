@@ -21,7 +21,7 @@ use crate::face::Cell;
 use crate::format::{
     DT_BOTTOM, DT_CALCRECT, DT_CENTER, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
 };
-use crate::ink::{Clip, Placed, fill, index, ink, signed};
+use crate::ink::{Clip, Placed, fill, ink, signed};
 use crate::state::{Font, OPAQUE, Settings, TRANSPARENT, TextState};
 use crate::table::Row;
 
@@ -199,7 +199,7 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
     }
 
     /// `SetTextColor`: the colour before, as given; `CLR_INVALID` for no such
-    /// context. A colour becomes an index only when text is drawn, through
+    /// context. A colour becomes a pixel only when text is drawn, through
     /// the colours the context's pixels read through then.
     #[must_use]
     pub fn set_text_color(&self, dc: u32, color: u32) -> u32 {
@@ -333,7 +333,8 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
             let mut clip = Clip::picture(buffer);
             if let Some(rect) = rect.map(Clip::of) {
                 if options & ETO_OPAQUE != 0 {
-                    fill(buffer, rect, index(settings.background, colors));
+                    let back = buffer.value_of(settings.background, colors);
+                    fill(buffer, rect, back);
                 }
                 if options & ETO_CLIPPED != 0 {
                     clip = clip.and(rect);
@@ -346,16 +347,11 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
                     right: x.max(left),
                     bottom: y.saturating_add(i64::from(cell.height)),
                 };
-                fill(buffer, cells.and(clip), index(settings.background, colors));
+                let back = buffer.value_of(settings.background, colors);
+                fill(buffer, cells.and(clip), back);
             }
-            ink(
-                buffer,
-                cell,
-                y,
-                &placed,
-                index(settings.color, colors),
-                clip,
-            );
+            let inked = buffer.value_of(settings.color, colors);
+            ink(buffer, cell, y, &placed, inked, clip);
         });
         self.line(name, &arguments, Some(text), &[], 1);
         1
@@ -425,8 +421,8 @@ impl<'e, B: Back, W: Windows> Front<'e, B, W> {
                 picture
             };
             let (inked, back) = (
-                index(settings.color, colors),
-                index(settings.background, colors),
+                buffer.value_of(settings.color, colors),
+                buffer.value_of(settings.background, colors),
             );
             for (row, line) in (0_i64..).zip(&lines) {
                 let y = top.saturating_add(row.saturating_mul(height));

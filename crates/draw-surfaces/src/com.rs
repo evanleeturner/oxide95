@@ -337,7 +337,7 @@ pub struct SurfaceTable<B: 'static, W: 'static> {
     pub get_caps: Absent2<B, W>,
     pub get_clipper: Absent2<B, W>,
     pub get_color_key: Absent3<B, W>,
-    pub get_dc: Absent2<B, W>,
+    pub get_dc: unsafe extern "system" fn(This<B, W>, *mut u32) -> u32,
     pub get_flip_status: Absent2<B, W>,
     pub get_overlay_position: Absent3<B, W>,
     pub get_palette: Absent2<B, W>,
@@ -346,7 +346,7 @@ pub struct SurfaceTable<B: 'static, W: 'static> {
     pub initialize: Absent3<B, W>,
     pub is_lost: Absent1<B, W>,
     pub lock: unsafe extern "system" fn(This<B, W>, *const Rect, *mut Desc, u32, u32) -> u32,
-    pub release_dc: Absent2<B, W>,
+    pub release_dc: unsafe extern "system" fn(This<B, W>, u32) -> u32,
     pub restore: Absent1<B, W>,
     pub set_clipper: Absent2<B, W>,
     pub set_color_key: Absent3<B, W>,
@@ -379,7 +379,7 @@ impl<B: Back + 'static, W: Windows + 'static> SurfaceTable<B, W> {
         get_caps: stub!(absent2, SURFACE, SurfaceTable, get_caps),
         get_clipper: stub!(absent2, SURFACE, SurfaceTable, get_clipper),
         get_color_key: stub!(absent3, SURFACE, SurfaceTable, get_color_key),
-        get_dc: stub!(absent2, SURFACE, SurfaceTable, get_dc),
+        get_dc: surface_get_dc::<B, W>,
         get_flip_status: stub!(absent2, SURFACE, SurfaceTable, get_flip_status),
         get_overlay_position: stub!(absent3, SURFACE, SurfaceTable, get_overlay_position),
         get_palette: stub!(absent2, SURFACE, SurfaceTable, get_palette),
@@ -388,7 +388,7 @@ impl<B: Back + 'static, W: Windows + 'static> SurfaceTable<B, W> {
         initialize: stub!(absent3, SURFACE, SurfaceTable, initialize),
         is_lost: surface_is_lost::<B, W>,
         lock: surface_lock::<B, W>,
-        release_dc: stub!(absent2, SURFACE, SurfaceTable, release_dc),
+        release_dc: surface_release_dc::<B, W>,
         restore: surface_restore::<B, W>,
         set_clipper: stub!(absent2, SURFACE, SurfaceTable, set_clipper),
         set_color_key: stub!(absent3, SURFACE, SurfaceTable, set_color_key),
@@ -658,6 +658,24 @@ unsafe extern "system" fn surface_get_surface_desc<B: Back + 'static, W: Windows
     desc.map_or(DDERR_INVALIDPARAMS, |desc| {
         com.surfaces.get_surface_desc(id, desc)
     })
+}
+
+unsafe extern "system" fn surface_get_dc<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    out: *mut u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let ((com, id), out) = unsafe { (parts(this), out.as_mut()) };
+    out.map_or(DDERR_INVALIDPARAMS, |out| com.surfaces.get_dc(id, out))
+}
+
+unsafe extern "system" fn surface_release_dc<B: Back + 'static, W: Windows + 'static>(
+    this: This<B, W>,
+    dc: u32,
+) -> u32 {
+    // SAFETY: see the fronts' note above.
+    let (com, id) = unsafe { parts(this) };
+    com.surfaces.release_dc(id, dc)
 }
 
 unsafe extern "system" fn surface_is_lost<B: Back + 'static, W: Windows + 'static>(
