@@ -9,7 +9,7 @@ use crate::play::{Clock, PlayFront, Player};
 use crate::table::{Place, Row, Span, Tracks};
 use crate::test_log::debug_lines;
 use crate::tests::{CALLS, OTHERS, Panics, Untouched, record, stopped};
-use crate::tmsf::{pack, unpack};
+use crate::tmsf::{pack, pack_length, unpack};
 use crate::{Front, Record};
 
 const ID: u32 = 7;
@@ -465,11 +465,11 @@ fn a_bare_message_reads_no_record_and_other_flags_stop_by_name() {
         (CLOSE, 2),
         (PLAY, 0),
         (PLAY, 1),
-        (PLAY, 5),
         (PLAY, 6),
         (PLAY, 8),
-        (PLAY, 0xd),
+        (PLAY, 9),
         (PLAY, 0x14),
+        (PLAY, 0x15),
         (STATUS, 0x101),
         (STATUS, 0x111),
         (STATUS, 0),
@@ -561,6 +561,73 @@ fn the_aux_device_is_one_cd_audio_device_of_one_size() {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(caps.0, [0xAAAA_AAAA; 12]);
     }
+}
+
+/// A track's length, asked as a program that times its own tracks asks it: in track
+/// time, by track, `0x110` item 1; then each track played with the notify flag, from its
+/// first frame to its length laid back into a track's word. A reading of such a
+/// program's code, not a measurement: no run reached it.
+#[test]
+fn a_tracks_length_plays_it_to_its_end_with_the_notify_flag_taken() {
+    let rig = Rig::default();
+    let front = rig.front();
+    let ends = [place(3, 0), place(5, 0), DISC_END];
+    for (span, end) in DISC.into_iter().zip(ends) {
+        let track = u32::from(span.number);
+        let mut asked = record([0, 0xAA, 1, track, 0]);
+        assert_eq!(front.send(ID, STATUS, 0x110, &mut asked), 0);
+        let length = asked.words[1];
+        assert_eq!(length, pack_length(span.frames));
+        let [minutes, seconds, frames, _] = length.to_le_bytes();
+        let to = u32::from_le_bytes([span.number, minutes, seconds, frames]);
+        assert_eq!(to, pack(span.number, span.frames));
+        let mut played = record([0x0002_005e, pack(span.number, 0), to, 0, 0]);
+        assert_eq!(front.send(ID, PLAY, 0xd, &mut played), 0);
+        assert_eq!(rig.heard.take(), [Order::Play(place(span.number, 0), end)]);
+    }
+    assert_eq!(pack_length(750), 0x0a00);
+    assert_eq!(pack_length(4500), 0x01);
+    assert_eq!(pack_length(76), 0x0001_0100);
+    for track in [0, 1, 4, 6, 256] {
+        let words = [0, 0xAA, 1, track, 0];
+        let mut asked = record(words);
+        assert_eq!(front.send(ID, STATUS, 0x110, &mut asked), OUT_OF_RANGE);
+        assert_eq!(asked.words, words, "track {track}");
+    }
+    assert_eq!(front.send(ID, PLAY, 5, &mut record([0, pack(3, 0), 0, 0, 0])), 0);
+    assert_eq!(rig.heard.take(), [Order::Play(place(3, 0), DISC_END)]);
+}
+
+/// `auxGetVolume` reads back the volume last set, both sides full before any; a device
+/// but the one stops by name and writes nothing. A reading of a caller's code that keeps
+/// the first reading and sets it back at its close, not a measurement.
+#[test]
+fn the_volume_read_back_is_the_last_set_full_before_any() {
+    let rig = Rig::default();
+    let front = rig.front();
+    let mut read = record([0xAA; 5]);
+    let lines = debug_lines(|| {
+        assert_eq!(front.aux_get_volume(0, &mut read), 0);
+        assert_eq!(read.words[0], 0xffff_ffff);
+        assert_eq!(front.aux_set_volume(0, 0x4000_8000), 0);
+        assert_eq!(front.aux_get_volume(0, &mut read), 0);
+        assert_eq!(read.words[0], 0x4000_8000);
+    });
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=WINMM!auxGetVolume a=0 v=0 o=ffffffff by=cd-audio",
+            "imp.call c=WINMM!auxSetVolume a=0,40008000 v=0 by=cd-audio",
+            "imp.call c=WINMM!auxGetVolume a=0 v=0 o=40008000 by=cd-audio",
+        ]
+    );
+    let mut asked = record([0xAA; 5]);
+    let (name, lines) = stopped(|| {
+        let _ = front.aux_get_volume(1, &mut asked);
+    });
+    assert_eq!(name, "stopped: WINMM!auxGetVolume");
+    assert_eq!(lines, ["cd.stop c=WINMM!auxGetVolume a=1 by=cd-audio"]);
+    assert_eq!(asked.words, [0xAA; 5]);
 }
 
 #[test]
@@ -699,7 +766,7 @@ fn over_no_tracks_it_answers_as_the_quiet_front_call_for_call() {
     let two = outcome([0; 5], |_| played.aux_set_volume(0, 0xffff));
     assert_eq!(one, two);
     let one = outcome([0; 5], |_| quiet.aux_get_volume(0));
-    let two = outcome([0; 5], |_| played.aux_get_volume(0));
+    let two = outcome([0; 5], |asked| played.aux_get_volume(0, asked));
     assert_eq!(one, two);
     let one = outcome([0; 5], |_| quiet.error_string(274, 0x20));
     let two = outcome([0; 5], |_| played.error_string(274, 0x20));

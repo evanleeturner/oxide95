@@ -18,6 +18,13 @@ pub const fn pack(track: u8, frame: u32) -> u32 {
         | (frame % FRAMES_A_SECOND) << 24
 }
 
+/// The word for a length of `frames`: its minutes, seconds and frames from the low byte
+/// up, no track byte, as a length is read in track time.
+#[must_use]
+pub const fn pack_length(frames: u32) -> u32 {
+    pack(0, frames) >> 8
+}
+
 /// The track and its frame count in a word [`pack`] wrote.
 #[must_use]
 pub const fn unpack(word: u32) -> (u8, u32) {

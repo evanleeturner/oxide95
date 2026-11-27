@@ -8,12 +8,18 @@
 //!
 //! The mode a program reads is only ever stopped, playing or paused. An open door is a
 //! claim about a machine nothing here has, and asking for one is a stop.
+//!
+//! A play's notify flag is taken and no notice is posted: nothing here holds a window's
+//! queue, so a program that waits on `MM_MCINOTIFY` never hears one. A program that times
+//! its tracks on its own clock reads nothing it would miss.
+//!
+//! The volume a program reads back is the last it set, both sides full before any.
 use core::cell::Cell;
 
 use oxide_trace::Args;
 
 use crate::table::{Place, Row, Tracks};
-use crate::tmsf::{FRAMES_A_SECOND, pack, unpack};
+use crate::tmsf::{FRAMES_A_SECOND, pack, pack_length, unpack};
 use crate::{
     Back, CLOSE, Front, ITEM, ITEM_MODE, ITEM_TRACKS, RETURN, Record, STATUS, STATUS_ITEM, SUCCESS,
     numbers,
@@ -24,6 +30,8 @@ const STOP: u32 = 0x808;
 const PAUSE: u32 = 0x809;
 const RESUME: u32 = 0x855;
 
+/// `MCI_NOTIFY`: taken on a play, no notice posted.
+const NOTIFY: u32 = 1;
 /// `MCI_FROM`.
 const FROM: u32 = 4;
 /// `MCI_TO`.
@@ -31,6 +39,8 @@ const TO: u32 = 8;
 /// `MCI_TRACK`.
 const TRACK: u32 = 0x10;
 
+/// `MCI_STATUS_LENGTH`.
+const ITEM_LENGTH: u32 = 1;
 /// `MCI_STATUS_POSITION`.
 const ITEM_POSITION: u32 = 2;
 /// `MCI_MODE_STOP`.
@@ -62,6 +72,10 @@ const AUX_CD_AUDIO: u32 = 1;
 /// `AUXCAPS_VOLUME` and `AUXCAPS_LRVOLUME`.
 const AUX_BOTH_VOLUMES: u32 = 3;
 const ONE_AUX_DEVICE: u32 = 1;
+/// Both sides full, `0xffff` each: the volume before any is set.
+const FULL_VOLUME: u32 = 0xffff_ffff;
+/// The one word `auxGetVolume` writes.
+const VOLUME: usize = 0;
 
 /// Where the position's time comes from, in milliseconds, wrapping as `timeGetTime` does.
 /// A closure serves, so a caller can hand its own clock's call in.
@@ -122,6 +136,8 @@ pub struct PlayFront<'t, B, C, P> {
     at: Cell<u32>,
     /// Where the current run ends.
     end: Cell<u32>,
+    /// The volume last set, the low half the left side.
+    volume: Cell<u32>,
 }
 
 impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
@@ -134,6 +150,7 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
             mode: Cell::new(Mode::Stopped),
             at: Cell::new(0),
             end: Cell::new(0),
+            volume: Cell::new(FULL_VOLUME),
         }
     }
 
@@ -144,9 +161,9 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
         }
         match (message, flags) {
             (STATUS, STATUS_ITEM) => self.status(record),
-            (STATUS, f) if f == STATUS_ITEM | TRACK => self.track_position(record),
-            (PLAY, FROM) => self.play(FROM, record.word(PLAY_FROM), None),
-            (PLAY, f) if f == FROM | TO => {
+            (STATUS, f) if f == STATUS_ITEM | TRACK => self.track_status(record),
+            (PLAY, f) if (f & !NOTIFY) == FROM => self.play(f, record.word(PLAY_FROM), None),
+            (PLAY, f) if (f & !NOTIFY) == (FROM | TO) => {
                 self.play(f, record.word(PLAY_FROM), Some(record.word(PLAY_TO)))
             }
             (PAUSE, 0) => self.pause(),
@@ -201,6 +218,7 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
         if self.tracks.is_empty() || device != 0 {
             self.quiet.aux_set_volume(device, volume);
         }
+        self.volume.set(volume);
         #[allow(clippy::cast_possible_truncation)]
         self.player.volume(volume as u16, (volume >> 16) as u16);
         self.quiet.back.quiet(|| {
@@ -219,9 +237,24 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
         self.quiet.error_string(code, size)
     }
 
-    /// `auxGetVolume`: stops, as on the quiet front.
-    pub fn aux_get_volume(&self, device: u32) -> ! {
-        self.quiet.aux_get_volume(device)
+    /// `auxGetVolume`: the volume last set, both sides full before any, in the record's
+    /// one word; with no disc to play, or a device but the one, the quiet front's stop.
+    pub fn aux_get_volume(&self, device: u32, record: &mut impl Record) -> u32 {
+        if self.tracks.is_empty() || device != 0 {
+            self.quiet.aux_get_volume(device);
+        }
+        let volume = self.volume.get();
+        record.set_word(VOLUME, volume);
+        self.quiet.back.quiet(|| {
+            log::debug!(
+                c = self.quiet.file.calls.aux_get_volume,
+                a:% = numbers!(device),
+                v:% = oxide_trace::__shown!(SUCCESS),
+                o:% = oxide_trace::__shown!(volume),
+                by = "cd-audio"; "imp.call"
+            );
+        });
+        SUCCESS
     }
 
     /// Frames a run has covered by the clock; a run that has reached its end stops here,
@@ -264,23 +297,22 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
         SUCCESS
     }
 
-    /// A track's first place, which a program keeps and hands back to a play.
-    fn track_position(&self, record: &mut impl Record) -> u32 {
+    /// A track's first place, which a program keeps and hands back to a play; or its
+    /// length, minutes, seconds and frames from the low byte up, with no track byte.
+    fn track_status(&self, record: &mut impl Record) -> u32 {
         let id = self.quiet.file.device_id;
         let (item, track) = (record.word(ITEM), record.word(STATUS_TRACK));
         let flags = STATUS_ITEM | TRACK;
-        if item != ITEM_POSITION {
+        if item != ITEM_POSITION && item != ITEM_LENGTH {
             self.quiet.refuse(&numbers!(id, STATUS, flags, item, track));
         }
-        let number = u8::try_from(track).ok().filter(|number| {
+        let span = u8::try_from(track).ok().and_then(|number| {
             self.tracks
-                .start_of(Place {
-                    track: *number,
-                    frame: 0,
-                })
-                .is_some()
+                .0
+                .iter()
+                .find(|span| span.number == number && span.frames > 0)
         });
-        let Some(number) = number else {
+        let Some(span) = span else {
             self.line(
                 &numbers!(id, STATUS, flags, item, track),
                 OUT_OF_RANGE,
@@ -288,7 +320,11 @@ impl<'t, B: Back, C: Clock, P: Player> PlayFront<'t, B, C, P> {
             );
             return OUT_OF_RANGE;
         };
-        let word = pack(number, 0);
+        let word = if item == ITEM_LENGTH {
+            pack_length(span.frames)
+        } else {
+            pack(span.number, 0)
+        };
         record.set_word(RETURN, word);
         self.line(
             &numbers!(id, STATUS, flags, item, track),

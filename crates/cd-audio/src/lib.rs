@@ -22,8 +22,10 @@
 //! [`play::PlayFront`] hands [`Front`] whatever a disc has no say in, so a disc
 //! with no audio tracks answers exactly as [`Front`] does. With audio tracks it
 //! adds `MCI_PLAY`, `MCI_STOP`, `MCI_PAUSE`, `MCI_RESUME`, the mode and position,
-//! `auxGetDevCapsA` and `auxSetVolume`. Not answered yet by either, and the same
-//! stop: `MCI_SET`'s door, the notify flag, `mciGetErrorStringA` and `auxGetVolume`.
+//! a track's position and length, `auxGetDevCapsA`, `auxSetVolume` and
+//! `auxGetVolume`. A play's notify flag is taken and no notice is posted. Not
+//! answered yet by either, and the same stop: `MCI_SET`'s door and
+//! `mciGetErrorStringA`.
 //!
 //! The sound goes to a [`play::Player`]: [`page::PagePlayer`] hands its orders to
 //! a page's script, `page/cd-player.mjs`, and `door::DoorPlayer` to `sound-mix`.
