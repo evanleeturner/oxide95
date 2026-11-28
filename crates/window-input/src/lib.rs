@@ -29,11 +29,31 @@
 //! and the chord the page reads in its place.
 //!
 //! Names a game imports that no row serves yet have no front, as 3 names in
-//! `window`: each comes with its first measured caller. DINPUT's
-//! `DirectInputCreateA` and the 7 methods of its interface and
-//! device: `CreateDevice`, `SetProperty`, `Acquire`, `GetDeviceState`,
-//! `GetDeviceData`, `SetDataFormat` and `SetCooperativeLevel`, answered
-//! from the same keys when their caller is cut.
+//! `window`: each comes with its first measured caller.
+//!
+//! DINPUT's keyboard is answered from the same keys, in [`devices::Devices`]
+//! (the portable part, a file's 32-bit numbers) and [`com::Com`] (the tables
+//! a program calls, `dinput.h`'s order; its numbers in [`dinput`]). The 11
+//! fronts: `DirectInputCreateA`; the object's `CreateDevice` and `Release`;
+//! the device's `SetProperty`, `Acquire`, `Unacquire`, `GetDeviceState`,
+//! `GetDeviceData`, `SetDataFormat`, `SetCooperativeLevel` and `Release`.
+//! The device's state is 256 bytes, each key's at its `DIK_` code
+//! ([`map::dik`]), `0x80` while it is down; its buffer is the keys'
+//! [`Changes`], each a key gone down or up, taken while it is acquired. Every
+//! other slot answers `DIERR_UNSUPPORTED` with one `input.absent` line and is
+//! never null: each comes with its first measured caller. They are read from
+//! a caller's code and Wine's DINPUT, no run having reached them: the desk's
+//! alone, with no `user32` back.
+//!
+//! DINPUT's walls, named: one keyboard is made, for `GUID_SysKeyboard` and
+//! its 2 emulated names, and no other device, the mouse's included; a
+//! keyboard's data format is taken by its header alone, its 256 bytes each
+//! key's at its `DIK_` code as `c_dfDIKeyboard` lays them, its objects
+//! unread; only `DIPROP_BUFFERSIZE` is set; the level is kept and not acted
+//! on, so nothing here is lost or taken by another program and
+//! `DIERR_INPUTLOST` is never answered; a buffered reader more than
+//! [`CHANGES`] changes behind has lost the oldest, its next read
+//! `DI_BUFFEROVERFLOW`.
 //!
 //! Each call writes one `imp.call` line, as the layer's without the
 //! caller: `c` the row's name, `a` the call's numbers, `s` the name it was
@@ -52,6 +72,16 @@
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(any(test, feature = "desk"))]
+extern crate alloc;
+
+#[cfg(any(test, feature = "desk"))]
+pub mod com;
+#[cfg(any(test, feature = "desk"))]
+pub mod devices;
+pub mod dinput;
+#[cfg(test)]
+mod dinput_tests;
 #[cfg(any(test, feature = "desk"))]
 pub mod front;
 pub mod map;
@@ -150,12 +180,103 @@ impl Keys {
     }
 }
 
+/// How many changes [`Changes`] keeps, a power of 2 so a change's number
+/// finds its place across the count's wrap.
+pub const CHANGES: usize = 256;
+
+const _: () = assert!(CHANGES.is_power_of_two() && CHANGES <= 1 << 16);
+
+/// One key or button gone down or up, as a pump took it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Change {
+    /// The virtual key, a button at 1, 2 or 4.
+    pub key: u8,
+    /// Down, or up.
+    pub down: bool,
+    /// The back's time as the pump began, in milliseconds.
+    pub time: u32,
+}
+
+/// The keys' last [`CHANGES`] changes, each numbered in the order it came: a
+/// key gone down that was up, or up that was down, a held key's repeat not
+/// counted, and on a blur each key down gone up. A buffered reader keeps the
+/// number of the next it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changes {
+    kept: [Change; CHANGES],
+    count: u32,
+}
+
+impl Changes {
+    /// None yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            kept: [Change {
+                key: 0,
+                down: false,
+                time: 0,
+            }; CHANGES],
+            count: 0,
+        }
+    }
+
+    /// The number the next change takes: how many have come, wrapping.
+    #[must_use]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The change numbered `number` while it is kept; `None` once
+    /// [`CHANGES`] later ones have come, or before it has.
+    #[must_use]
+    pub fn get(&self, number: u32) -> Option<Change> {
+        let behind = self.count.wrapping_sub(number);
+        let kept = usize::try_from(behind).is_ok_and(|behind| (1..=CHANGES).contains(&behind));
+        kept.then(|| self.kept[number as usize % CHANGES])
+    }
+
+    fn push(&mut self, change: Change) {
+        self.kept[self.count as usize % CHANGES] = change;
+        self.count = self.count.wrapping_add(1);
+    }
+
+    /// The changes `event` makes to `keys` before they take it, at `time`.
+    fn note(&mut self, keys: &Keys, event: Event, time: u32) {
+        match event {
+            Event::Key { key, down, .. } | Event::Button { key, down, .. }
+                if keys.down[usize::from(key)] != down =>
+            {
+                self.push(Change { key, down, time });
+            }
+            Event::Active { active: false, .. } => {
+                for key in (0..=u8::MAX).filter(|key| keys.down[usize::from(*key)]) {
+                    self.push(Change {
+                        key,
+                        down: false,
+                        time,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Default for Changes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A back with the keys kept beside it: itself a [`Screen`], its pump the
-/// back's with each event applied to the keys before the desk takes it.
+/// back's with each event applied to the keys before the desk takes it, and
+/// each change to them numbered in [`Changes`].
 /// A program's desk is made over it: `Desk::new(Input::new(back))`.
 pub struct Input<S> {
     back: S,
     keys: RefCell<Keys>,
+    changes: RefCell<Changes>,
 }
 
 impl<S: Screen> Input<S> {
@@ -165,7 +286,13 @@ impl<S: Screen> Input<S> {
         Self {
             back,
             keys: RefCell::new(keys),
+            changes: RefCell::new(Changes::new()),
         }
+    }
+
+    /// The keys' changes, to read: a buffered reader's source.
+    pub fn changes(&self) -> Ref<'_, Changes> {
+        self.changes.borrow()
     }
 
     /// The back, its script's to feed.
@@ -199,8 +326,12 @@ impl<S: Screen> Screen for Input<S> {
     }
 
     fn pump(&self, into: &mut dyn FnMut(Event)) {
+        let time = self.back.now();
         self.back.pump(&mut |event| {
-            self.keys.borrow_mut().apply(event);
+            let mut keys = self.keys.borrow_mut();
+            self.changes.borrow_mut().note(&keys, event, time);
+            keys.apply(event);
+            drop(keys);
             into(event);
         });
     }

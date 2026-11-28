@@ -1,5 +1,6 @@
 # The window stand-in's input: the USER32 names a
-# program asks of its keyboard and its pointer, over the `window` crate's desk. The keys
+# program asks of its keyboard and its pointer, and DINPUT's keyboard, over the `window`
+# crate's desk. The keys
 # down, the pointer's point, its clip and its lock are every target's; a back
 # hands in what its host's keyboard and pointer did. It builds for any
 # target, the browser's included.
@@ -25,7 +26,8 @@ unwrap_used = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [features]
-# The fronts, `front::Front`: they answer over `window::desk::Desk`,
+# The fronts, `front::Front`, and DINPUT's, `devices::Devices` and its tables
+# `com::Com`: they answer over `window::desk::Desk`,
 # which allocates, so they stay off where no allocator is: the swap under Wine
 # is `no_std` with none, and links `window-input` through a game's rows crate
 # for the keys and the rows alone.

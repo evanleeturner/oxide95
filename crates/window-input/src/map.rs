@@ -12,11 +12,23 @@
 //! and Num Lock, which the table gives more than one code, have no row; a
 //! key number names no hand, so Shift, Control and Alt read as the left and
 //! Return as the main one; the pad's keys with Num Lock off read as the keys
-//! they stand for.
+//! they stand for. [`dik`] answers each key's DINPUT code from it, with the
+//! same gaps.
 
 /// Set on [`scan`]'s answer for a key the table writes with `0xE0`: bit 24 of
 /// the `l` the answer lands in.
 const EXTENDED: u32 = 0x100;
+
+/// The `DIK_` code DINPUT's keyboard names `key` by, its state's index: its
+/// scan code, bit 7 set where the table writes it with `0xE0`, as
+/// `dinput.h` numbers `DIK_UP` (`0xC8`) and `DIK_RCONTROL` (`0x9D`); 0 for a
+/// key with no row.
+#[must_use]
+pub const fn dik(key: u8) -> u8 {
+    let code = scan(key);
+    let extended = if code & EXTENDED == 0 { 0 } else { 0x80 };
+    (code & 0x7f) as u8 | extended
+}
 
 /// The character `MapVirtualKeyA` type 2 answers for `key`; 0 for a key
 /// with no row.
