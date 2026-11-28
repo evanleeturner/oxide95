@@ -12,6 +12,11 @@
 //! `QueryInterface` hands out the session's, [`SessionTable`]. A [`Com`] lives as
 //! long as the program, hence its `'static`, and keeps every interface it made,
 //! so a pointer to an object released still lands on a table.
+//!
+//! The session's `Open` reads the program's `DPSESSIONDESC2` whole only when its
+//! first word is a 32-bit description's size, 0x50, and its name only for a
+//! create, up to its NUL or [`NAME_MAX`] bytes; `GetCaps` reads the record's
+//! first word, and writes all 10 only on `DP_OK`.
 #![expect(
     unsafe_code,
     reason = "the seam a program's raw calls land on: each front reads its pointers"
@@ -23,8 +28,11 @@ use core::cell::RefCell;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 
-use crate::sdk::DP_OK;
-use crate::{Back, Front, Kind};
+use alloc::vec::Vec;
+
+use crate::sdk::{CAPS_BYTES, DP_OK, DPOPEN_CREATE, SESSION_DESC_BYTES, SessionDesc};
+use crate::wire::NAME_MAX;
+use crate::{Asked, Back, Front, Kind};
 
 const PLAY: u8 = 0;
 const SESSION: u8 = 1;
@@ -51,6 +59,12 @@ type Absent7<B> = unsafe extern "system" fn(This<B>, u32, u32, u32, u32, u32, u3
 type Query<B> = unsafe extern "system" fn(This<B>, *const [u8; 16], *mut *mut c_void) -> u32;
 /// `AddRef` and `Release`: the count after.
 type Count<B> = unsafe extern "system" fn(This<B>) -> u32;
+/// The session's `Open`: the description, the flags.
+type Open<B> = unsafe extern "system" fn(This<B>, *const SessionDesc, u32) -> u32;
+/// The session's `Close`.
+type Close<B> = unsafe extern "system" fn(This<B>) -> u32;
+/// The session's `GetCaps`: the record, the flags.
+type Caps<B> = unsafe extern "system" fn(This<B>, *mut [u32; 10], u32) -> u32;
 
 /// The interfaces handed out, by kind and object; a box's address never moves.
 type Made<B> = BTreeMap<(Kind, u32), Box<Interface<B>>>;
@@ -278,7 +292,7 @@ pub struct SessionTable<B: 'static> {
     pub add_ref: Count<B>,
     pub release: Count<B>,
     pub add_player_to_group: Absent3<B>,
-    pub close: Absent1<B>,
+    pub close: Close<B>,
     pub create_group: Absent6<B>,
     pub create_player: Absent7<B>,
     pub delete_player_from_group: Absent3<B>,
@@ -288,7 +302,7 @@ pub struct SessionTable<B: 'static> {
     pub enum_groups: Absent5<B>,
     pub enum_players: Absent5<B>,
     pub enum_sessions: Absent6<B>,
-    pub get_caps: Absent3<B>,
+    pub get_caps: Caps<B>,
     pub get_group_data: Absent5<B>,
     pub get_group_name: Absent4<B>,
     pub get_message_count: Absent3<B>,
@@ -298,7 +312,7 @@ pub struct SessionTable<B: 'static> {
     pub get_player_name: Absent4<B>,
     pub get_session_desc: Absent3<B>,
     pub initialize: Absent2<B>,
-    pub open: Absent3<B>,
+    pub open: Open<B>,
     pub receive: Absent6<B>,
     pub send: Absent6<B>,
     pub set_group_data: Absent5<B>,
@@ -331,7 +345,7 @@ impl<B: Back + 'static> SessionTable<B> {
         add_ref: add_ref::<B>,
         release: release::<B>,
         add_player_to_group: stub!(absent3, SESSION, SessionTable, add_player_to_group),
-        close: stub!(absent1, SESSION, SessionTable, close),
+        close: session_close::<B>,
         create_group: stub!(absent6, SESSION, SessionTable, create_group),
         create_player: stub!(absent7, SESSION, SessionTable, create_player),
         delete_player_from_group: stub!(absent3, SESSION, SessionTable, delete_player_from_group),
@@ -341,7 +355,7 @@ impl<B: Back + 'static> SessionTable<B> {
         enum_groups: stub!(absent5, SESSION, SessionTable, enum_groups),
         enum_players: stub!(absent5, SESSION, SessionTable, enum_players),
         enum_sessions: stub!(absent6, SESSION, SessionTable, enum_sessions),
-        get_caps: stub!(absent3, SESSION, SessionTable, get_caps),
+        get_caps: session_get_caps::<B>,
         get_group_data: stub!(absent5, SESSION, SessionTable, get_group_data),
         get_group_name: stub!(absent4, SESSION, SessionTable, get_group_name),
         get_message_count: stub!(absent3, SESSION, SessionTable, get_message_count),
@@ -351,7 +365,7 @@ impl<B: Back + 'static> SessionTable<B> {
         get_player_name: stub!(absent4, SESSION, SessionTable, get_player_name),
         get_session_desc: stub!(absent3, SESSION, SessionTable, get_session_desc),
         initialize: stub!(absent2, SESSION, SessionTable, initialize),
-        open: stub!(absent3, SESSION, SessionTable, open),
+        open: session_open::<B>,
         receive: stub!(absent6, SESSION, SessionTable, receive),
         send: stub!(absent6, SESSION, SessionTable, send),
         set_group_data: stub!(absent5, SESSION, SessionTable, set_group_data),
@@ -463,4 +477,121 @@ unsafe extern "system" fn release<B: Back + 'static>(this: This<B>) -> u32 {
     // SAFETY: a program calls a slot with the interface it read it from.
     let (com, kind, object) = unsafe { parts(this) };
     com.front.release(kind, object)
+}
+
+/// What `desc` holds, `None` for null: whole only when its first word is a
+/// 32-bit description's size, else that word alone; the name only for a
+/// `create`.
+///
+/// # Safety
+/// `desc` is null or holds that first word, and holds the whole description
+/// when the word is 0x50; its name, read for a create, is null or a text the
+/// caller owns, ended by a NUL or at least [`NAME_MAX`] bytes long.
+unsafe fn asked_at(desc: *const SessionDesc, create: bool) -> Option<Asked> {
+    if desc.is_null() {
+        return None;
+    }
+    // SAFETY: not null, so its first word by this function's contract.
+    let size = unsafe { desc.cast::<u32>().read_unaligned() };
+    if size != SESSION_DESC_BYTES {
+        return Some(Asked {
+            size,
+            ..Asked::default()
+        });
+    }
+    // SAFETY: whole, its size being a description's, by this function's
+    // contract.
+    let whole = unsafe { desc.read_unaligned() };
+    let name = if create {
+        // SAFETY: passed on from this function's contract.
+        unsafe { text_at(whole.name) }
+    } else {
+        Vec::new()
+    };
+    Some(Asked {
+        size,
+        flags: whole.flags,
+        instance: whole.instance,
+        application: whole.application,
+        max_players: whole.max_players,
+        name,
+        password: !whole.password.is_null(),
+        reserved: whole.reserved,
+    })
+}
+
+/// The ANSI text at `text` up to its NUL, at most [`NAME_MAX`] bytes; empty for
+/// null.
+///
+/// # Safety
+/// `text` is null or the caller's, ended by a NUL or at least [`NAME_MAX`]
+/// bytes long.
+unsafe fn text_at(text: *const u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if text.is_null() {
+        return bytes;
+    }
+    for at in 0..NAME_MAX as usize {
+        // SAFETY: before the NUL or within `NAME_MAX`, by this function's
+        // contract.
+        let byte = unsafe { text.add(at).read() };
+        if byte == 0 {
+            break;
+        }
+        bytes.push(byte);
+    }
+    bytes
+}
+
+/// `Open`, the session's: as [`Front::open`] answers it.
+///
+/// # Safety
+/// `this` as [`parts`] asks; `desc` as [`asked_at`] asks.
+unsafe extern "system" fn session_open<B: Back + 'static>(
+    this: This<B>,
+    desc: *const SessionDesc,
+    flags: u32,
+) -> u32 {
+    // SAFETY: a program calls a slot with the interface it read it from.
+    let (com, _, object) = unsafe { parts(this) };
+    // SAFETY: a program hands a description of its own, or null.
+    let asked = unsafe { asked_at(desc, flags == DPOPEN_CREATE) };
+    com.front.open(object, asked.as_ref(), flags)
+}
+
+/// `Close`, the session's: as [`Front::close`] answers it.
+///
+/// # Safety
+/// As [`parts`].
+unsafe extern "system" fn session_close<B: Back + 'static>(this: This<B>) -> u32 {
+    // SAFETY: a program calls a slot with the interface it read it from.
+    let (com, _, object) = unsafe { parts(this) };
+    com.front.close(object)
+}
+
+/// `GetCaps`, the session's: as [`Front::get_caps`] answers it, the record's
+/// size read first, the whole written only on `DP_OK`.
+///
+/// # Safety
+/// `this` as [`parts`] asks; `caps` null or the caller's 10 words.
+unsafe extern "system" fn session_get_caps<B: Back + 'static>(
+    this: This<B>,
+    caps: *mut [u32; 10],
+    flags: u32,
+) -> u32 {
+    // SAFETY: a program calls a slot with the interface it read it from.
+    let (com, _, object) = unsafe { parts(this) };
+    if caps.is_null() {
+        return com.front.get_caps(object, None, flags);
+    }
+    let mut record = [0; 10];
+    // SAFETY: not null, so the caller's 10 words by this function's contract.
+    record[0] = unsafe { caps.cast::<u32>().read_unaligned() };
+    let answer = com.front.get_caps(object, Some(&mut record), flags);
+    if answer == DP_OK {
+        debug_assert_eq!(record[0], CAPS_BYTES);
+        // SAFETY: as above.
+        unsafe { caps.write_unaligned(record) };
+    }
+    answer
 }

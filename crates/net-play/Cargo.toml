@@ -1,6 +1,7 @@
 # DirectPlay's two creators, as DPLAYX exports them by ordinal, and the objects
-# the first makes over a target that carries frames to other copies; over one
-# that does not, each says no object could be made and hands back a null one.
+# the first makes over a target that carries frames to other copies, their
+# sessions opened, closed and described; over one that does not, each creator
+# says no object could be made and hands back a null one.
 # No target's own names: it builds for any target, the browser's included.
 [package]
 name = "net-play"

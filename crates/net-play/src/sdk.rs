@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! `dplay.h`'s answers and GUIDs, the SDK's names kept. The names and what each
-//! means are Microsoft's DirectX reference for the two creators; the generic COM
-//! numbers are Microsoft's COM error codes page; the `DirectPlay` numbers, which
-//! no Microsoft page read here gives, are the header's `MAKE_DPHRESULT(n)` under
-//! `DirectPlay`'s facility, `0x877`. The GUIDs are the header's `DEFINE_GUID`
-//! numbers, laid out as a GUID lies in memory.
+//! `dplay.h`'s answers, flags, GUIDs and session description, the SDK's names
+//! kept. The names and what each means are Microsoft's DirectX reference for
+//! the two creators, for `Open`, `Close` and `GetCaps`, and its return values
+//! page; the generic COM numbers are Microsoft's COM error codes page; the
+//! `DirectPlay` numbers, which no Microsoft page read here gives, are the
+//! header's `MAKE_DPHRESULT(n)` under `DirectPlay`'s facility, `0x877`, and its
+//! flags' `#define`s. The GUIDs are the header's `DEFINE_GUID` numbers, laid
+//! out as a GUID lies in memory.
 
 /// `DP_OK`, COM's `S_OK`.
 pub const DP_OK: u32 = 0;
@@ -25,6 +27,84 @@ pub const DPERR_UNSUPPORTED: u32 = 0x8000_4001;
 pub const DPERR_NOINTERFACE: u32 = 0x8000_4002;
 /// `CLASS_E_NOAGGREGATION`: the object takes no outer `IUnknown`.
 pub const CLASS_E_NOAGGREGATION: u32 = 0x8004_0110;
+/// `DPERR_ALREADYINITIALIZED`, `MAKE_DPHRESULT(5)`: "This object is already
+/// initialized"; `Open`'s page, a session already open on the object.
+pub const DPERR_ALREADYINITIALIZED: u32 = 0x8877_0005;
+/// `DPERR_INVALIDFLAGS`, `MAKE_DPHRESULT(120)`: "The flags passed to this
+/// method are invalid."
+pub const DPERR_INVALIDFLAGS: u32 = 0x8877_0078;
+/// `DPERR_NOCONNECTION`, `MAKE_DPHRESULT(170)`: "No communication link was
+/// established."
+pub const DPERR_NOCONNECTION: u32 = 0x8877_00aa;
+/// `DPERR_NOSESSIONS`, `MAKE_DPHRESULT(220)`: "There are no existing sessions
+/// for this game."
+pub const DPERR_NOSESSIONS: u32 = 0x8877_00dc;
+/// `DPERR_TIMEOUT`, `MAKE_DPHRESULT(240)`: "The operation could not be
+/// completed in the specified time."
+pub const DPERR_TIMEOUT: u32 = 0x8877_00f0;
+/// `DPERR_NONEWPLAYERS`, `MAKE_DPHRESULT(330)`: "The session is not accepting
+/// any new players."
+pub const DPERR_NONEWPLAYERS: u32 = 0x8877_014a;
+
+/// `Open`'s flags: one and only one.
+pub const DPOPEN_JOIN: u32 = 0x01;
+pub const DPOPEN_CREATE: u32 = 0x02;
+/// `DPOPEN_RETURNSTATUS`, `DPENUMSESSIONS_RETURNSTATUS`'s number: no dialog,
+/// `DPERR_CONNECTING` until the connection is made.
+pub const DPOPEN_RETURNSTATUS: u32 = 0x80;
+
+/// A `DPSESSIONDESC2`'s flags, the ones a front judges.
+pub const DPSESSION_NEWPLAYERSDISABLED: u32 = 0x0001;
+pub const DPSESSION_MIGRATEHOST: u32 = 0x0004;
+pub const DPSESSION_JOINDISABLED: u32 = 0x0020;
+pub const DPSESSION_KEEPALIVE: u32 = 0x0040;
+pub const DPSESSION_SECURESERVER: u32 = 0x0100;
+pub const DPSESSION_PRIVATE: u32 = 0x0200;
+pub const DPSESSION_PASSWORDREQUIRED: u32 = 0x0400;
+pub const DPSESSION_MULTICASTSERVER: u32 = 0x0800;
+pub const DPSESSION_CLIENTSERVER: u32 = 0x1000;
+
+/// `GetCaps`' one flag: the capabilities for guaranteed messages.
+pub const DPGETCAPS_GUARANTEED: u32 = 0x01;
+/// A `DPCAPS`' flags, the ones a front sets.
+pub const DPCAPS_ISHOST: u32 = 0x02;
+pub const DPCAPS_GUARANTEEDSUPPORTED: u32 = 0x40;
+
+/// `sizeof(DPSESSIONDESC2)` on a 32-bit target, the `dwSize` a program sets.
+pub const SESSION_DESC_BYTES: u32 = 0x50;
+/// `sizeof(DPCAPS)`, 10 words on every target.
+pub const CAPS_BYTES: u32 = 0x28;
+
+/// A `DPSESSIONDESC2` as a program lays it, its two texts pointers: 0x50
+/// bytes on a 32-bit target. The ANSI interface's, so each text is ANSI.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SessionDesc {
+    pub size: u32,
+    pub flags: u32,
+    pub instance: [u8; 16],
+    pub application: [u8; 16],
+    pub max_players: u32,
+    pub current_players: u32,
+    pub name: *const u8,
+    pub password: *const u8,
+    pub reserved: [u32; 2],
+    pub user: [u32; 4],
+}
+
+// The description's shape against `dplay.h`: its words' offsets, and on a
+// 32-bit target its texts' and its size.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(SessionDesc, instance) == 0x08);
+    assert!(offset_of!(SessionDesc, application) == 0x18);
+    assert!(offset_of!(SessionDesc, max_players) == 0x28);
+    if size_of::<usize>() == 4 {
+        assert!(offset_of!(SessionDesc, name) == 0x30);
+        assert!(offset_of!(SessionDesc, password) == 0x34);
+        assert!(size_of::<SessionDesc>() == SESSION_DESC_BYTES as usize);
+    }
+};
 
 /// A GUID's 16 bytes from `DEFINE_GUID`'s numbers: the first 3 little-endian,
 /// the last 8 as they are.

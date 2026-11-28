@@ -5,7 +5,8 @@
 //!
 //! [`Front`] is the portable part, in a program's 32-bit numbers; [`com::Com`]
 //! is the shape a program calls, the tables in `dplay.h`'s order; [`sdk`] is
-//! `dplay.h`'s numbers and GUIDs.
+//! `dplay.h`'s numbers, GUIDs and the session's description; [`wire`] is the
+//! crate's own frames between copies.
 //!
 //! A creator makes an object only over a [`Back`] that carries frames to other
 //! copies of a program ([`Back::transport`]). Over one that does not, each
@@ -17,11 +18,13 @@
 //!
 //! The object is `IDirectPlay`, its `QueryInterface` answering `IDirectPlay2A`
 //! and `IDirectPlay3A` with one session table; both interfaces share the
-//! object's one count. Each creator, `QueryInterface`, `AddRef` and `Release`
-//! writes one `imp.call` line where it is computed: `c` the export as
-//! `DPLAYX!NAME` or the method as `INTERFACE::NAME`, `a` its numbers, `v` its
-//! answer, `by` that this crate answered. Every other slot answers
-//! `DPERR_UNSUPPORTED` with one `net.play.absent` line.
+//! object's one count. The session table serves `Open` (create and join),
+//! `Close` and `GetCaps`, the session module's page saying how; a copy hears
+//! the others at each call ([`Front::poll`]). Each creator and method writes
+//! one `imp.call` line where it is computed: `c` the export as `DPLAYX!NAME` or
+//! the method as `INTERFACE::NAME`, `a` its numbers, `v` its answer, `by` that
+//! this crate answered. Every other slot answers `DPERR_UNSUPPORTED` with one
+//! `net.play.absent` line.
 //!
 //! The ordinals' names are read from the export tables of Wine's DPLAYX
 //! builds, the 32-bit and the 64-bit agreeing; no Microsoft DLL was read.
@@ -38,8 +41,9 @@
 //! with no provider for `InitializeConnection` to bind later, answers
 //! `DPERR_UNAVAILABLE`, as every GUID but the 4 does; the wide interfaces,
 //! `IDirectPlay2` and `IDirectPlay3`, answer `DPERR_NOINTERFACE`; the session
-//! object's methods past `IUnknown`'s are the next rows, named on the crate's
-//! page. One thread's calls: a named wall, as `draw-surfaces`.
+//! object's players, groups, lists and messages are the next rows, named on
+//! the crate's page. One thread's calls, and no thread made: a named wall, as
+//! `draw-surfaces`.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`.
@@ -49,12 +53,17 @@ extern crate alloc;
 
 pub mod com;
 pub mod sdk;
+mod session;
 #[cfg(test)]
 mod test_log;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_session;
+pub mod wire;
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 
@@ -64,17 +73,69 @@ use sdk::{
     DPERR_OUTOFMEMORY, DPERR_UNAVAILABLE, DPERR_UNSUPPORTED, IID_IDIRECTPLAY, IID_IDIRECTPLAY2A,
     IID_IDIRECTPLAY3A, PROVIDERS,
 };
+pub use session::{Asked, FIRST_ID, HUNDRED_BAUD, ID_BLOCK, MAX_PLAYERS, WAIT_MS};
 
 /// The names this crate answers, each line's `c`: ordinal 1, then 4.
 pub const FRONTS: [&str; 2] = ["DPLAYX!DirectPlayCreate", "DPLAYX!DirectPlayLobbyCreateA"];
 
+/// A copy of a program a back carries frames to, by the back's own number.
+pub type Link = u32;
+
 /// What a target does for the front.
+///
+/// Past [`Back::transport`], each method is the transport's, and each default
+/// is a target with none: nothing reached, nothing sent, nothing waiting. A
+/// back that reaches a copy ([`Back::reach`] answers a link) runs a clock across
+/// [`Back::wait`], or a join waits for good.
 pub trait Back {
     /// Whether this target carries frames to other copies of a program. A
     /// creator makes an object only over one that does.
     fn transport(&self) -> bool {
         false
     }
+
+    /// Opens this copy to others, as a session's host; false when it cannot.
+    fn host(&self) -> bool {
+        false
+    }
+
+    /// Takes no more copies: the host's session is closed.
+    fn unhost(&self) {}
+
+    /// Reaches the copy that hosts: its link, `None` when none answers.
+    fn reach(&self) -> Option<Link> {
+        None
+    }
+
+    /// Lets the copy at `link` go: nothing more is sent to it or taken from it.
+    fn part(&self, link: Link) {
+        let _ = link;
+    }
+
+    /// Sends one frame's bytes to the copy at `link`, whole and in order;
+    /// false when it could not.
+    fn send(&self, link: Link, frame: &[u8]) -> bool {
+        let _ = (link, frame);
+        false
+    }
+
+    /// The next frame waiting, whole, and the link it came from.
+    fn take(&self) -> Option<(Link, Vec<u8>)> {
+        None
+    }
+
+    /// 16 bytes for a new session's GUID, none another session has.
+    fn guid(&self) -> [u8; 16] {
+        [0; 16]
+    }
+
+    /// Milliseconds, from any start.
+    fn now(&self) -> u32 {
+        0
+    }
+
+    /// Lets time pass while a call waits on another copy.
+    fn wait(&self) {}
 
     /// Writes one line around whatever the target must keep across it.
     fn quiet(&self, line: impl FnOnce()) {
@@ -146,10 +207,13 @@ fn words(guid: &[u8; 16]) -> [u32; 4] {
     words
 }
 
-/// The objects made, by number, each with its count.
+/// The objects made, by number, each with its count; the sessions open, by
+/// object; a join waiting on its host.
 struct State {
     next: u32,
     counts: BTreeMap<u32, u32>,
+    sessions: BTreeMap<u32, session::Session>,
+    joining: Option<session::Joining>,
 }
 
 /// The two creators and the objects the first makes, over a target.
@@ -165,6 +229,8 @@ impl<B: Back> Front<B> {
             state: RefCell::new(State {
                 next: 1,
                 counts: BTreeMap::new(),
+                sessions: BTreeMap::new(),
+                joining: None,
             }),
         }
     }
@@ -284,6 +350,7 @@ impl<B: Back> Front<B> {
         iid: Option<&[u8; 16]>,
         has_out: bool,
     ) -> Result<Kind, u32> {
+        self.poll();
         let mut count = 0;
         let answer = {
             let mut state = self.state.borrow_mut();
@@ -337,6 +404,7 @@ impl<B: Back> Front<B> {
     /// `AddRef` on `object`'s `asked_on`: its count one more, as the
     /// description says, and that count; 0 for an object released.
     pub fn add_ref(&self, asked_on: Kind, object: u32) -> u32 {
+        self.poll();
         let count = {
             let mut state = self.state.borrow_mut();
             state.counts.get_mut(&object).map_or(0, |held| {
@@ -349,9 +417,11 @@ impl<B: Back> Front<B> {
     }
 
     /// `Release` on `object`'s `asked_on`: its count one less, and that count;
-    /// at 0 the object goes, as the description says. 0 for an object already
-    /// released.
+    /// at 0 the object goes, as the description says, and its session with it,
+    /// closed as [`Front::close`] closes one. 0 for an object already released.
     pub fn release(&self, asked_on: Kind, object: u32) -> u32 {
+        self.poll();
+        let mut ended = false;
         let count = {
             let mut state = self.state.borrow_mut();
             let count = state.counts.get_mut(&object).map_or(0, |held| {
@@ -359,12 +429,20 @@ impl<B: Back> Front<B> {
                 *held
             });
             if count == 0 {
-                state.counts.remove(&object);
+                ended = state.counts.remove(&object).is_some();
             }
             count
         };
+        if ended {
+            self.end(object);
+        }
         self.counted(Called(asked_on, "Release"), object, count);
         count
+    }
+
+    /// Whether `object` is made and not yet released.
+    fn live(&self, object: u32) -> bool {
+        self.state.borrow().counts.contains_key(&object)
     }
 
     /// The line of `AddRef` or `Release`: the object, the count after.
@@ -379,6 +457,7 @@ impl<B: Back> Front<B> {
     /// A slot of `kind`'s table at offset `slot` with no front:
     /// `DPERR_UNSUPPORTED` and one `net.play.absent` line.
     pub fn absent(&self, kind: Kind, slot: u32) -> u32 {
+        self.poll();
         self.back.quiet(|| {
             log::debug!(c = kind.name(), i:% = __shown!(slot), by = "net-play"; "net.play.absent");
         });
