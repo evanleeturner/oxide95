@@ -12,6 +12,20 @@
 //! names, so it builds for any target. The program's own fronts give each
 //! answer its 32-bit name and calling convention, and log the call.
 //!
+//! The modules:
+//!
+//! - `float`: `_ftol`, the compiler's float-to-integer helper. FSIN, FCOS
+//!   and FSQRT are instructions, not library calls, so a program's fronts
+//!   answer them, not this crate.
+//! - `random`: `rand` and `srand` over a seed the caller holds (a front
+//!   keeps one per thread, as LIBCMT did).
+//! - `sort`: `qsort` step for step, over an index-based `Items` or a byte
+//!   slice.
+//! - `strings`: the C locale's `strncpy`, `_strcmpi`, `_strnicmp`,
+//!   `_isctype` (the class table), `tolower` and the overlap-safe `memcpy`.
+//! - `time`: `time`'s arithmetic, `_tzset`'s zone and `_isindst`'s test;
+//!   the host's clock and zone are the front's to read.
+//!
 //! Written from the library's documented behavior and measured answers,
 //! never from Microsoft's source text.
 #![cfg_attr(not(test), no_std)]
