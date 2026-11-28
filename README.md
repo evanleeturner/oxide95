@@ -20,6 +20,7 @@ libraries.
 | Libraries | What they answer for the game |
 | --- | --- |
 | `kernel_files`, `kernel_memory`, `kernel_process`, `kernel_registry`, `kernel_text`, `kernel_threads`, `kernel_time` | files, memory, the command line, saved settings, text, threads and clocks |
+| `c_runtime` | the C library an old game carried inside its own `.exe`: random numbers, sorting, text comparisons, the time, and turning decimals into whole numbers |
 | `window`, `window-input`, `window-dialogs` | windows, the keyboard and mouse, menus and dialog boxes |
 | `draw`, `draw-surfaces` | pixels, colour palettes and DirectDraw, the drawing system Windows had then |
 | `sound-mix`, `sound-buffers`, `cd-audio` | sound through Miles Sound System and DirectSound, two sound systems games of that time used, and music from the game's CD |
