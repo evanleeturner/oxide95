@@ -359,6 +359,12 @@
       "template": "{c}'s slot at {i} has no front: answered unsupported"
     },
     {
+      "id": "input.absent",
+      "level": "D",
+      "fields": { "c": "the DirectInput interface, by its SDK name", "i": "the slot's offset in that interface's table, dinput.h's on a 32-bit target" },
+      "template": "{c}'s slot at {i} has no front: answered unsupported"
+    },
+    {
       "id": "scene.execute",
       "level": "D",
       "fields": { "v": "the vertices the buffer's process-vertices records name", "i": "the instruction bytes read, every instruction met whole", "ops": "the instructions read by opcode, as name:count comma-joined, the count in hex", "t": "the triangle records read", "d": "the triangles drawn: on a 16-bit target, of a solid fill, with an area and not culled, each though it may cover no pixel", "s": "the render states set", "stop": "where the reading stopped: exit@ and the exit's byte, end, or short@, unknown@ or small@ and the byte of the instruction it could not read" },
