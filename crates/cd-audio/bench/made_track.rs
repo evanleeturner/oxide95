@@ -649,6 +649,10 @@ impl Folder for MemFolder {
         unreachable!("a decoder finds nothing")
     }
 
+    fn read_only(&self, _: &CStr) -> Result<bool, Error> {
+        unreachable!("a decoder asks no file's attributes")
+    }
+
     fn fail(&self, _: u32) {}
 }
 

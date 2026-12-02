@@ -20,6 +20,8 @@
 //!   file's own bytes, one range.
 //! - **A seek** before the start fails `BadSeek`; past the end it stands,
 //!   and a read there moves nothing.
+//! - **Every name there is read only,** a file or a folder; a name not
+//!   there fails `NotFound`, one in a folder the volume lacks `NoPath`.
 //! - **Every call** writes one `disc.call` line: `c` the
 //!   call, `a` the handle or find it was given, `p` the name or pattern,
 //!   `v` its answer, `n` the bytes a read moved, `e` its failure or `ok`.
@@ -258,6 +260,19 @@ impl<R: ReadAt> Folder for Disc<R> {
             .map(|_| ())
             .ok_or(Error::BadHandle);
         line("find_close", find, b"", answer.map(|()| 0), 0);
+        answer
+    }
+
+    fn read_only(&self, name: &CStr) -> Result<bool, Error> {
+        let key = key(name.to_bytes());
+        let answer = if !self.is_folder(parent(&key)) {
+            Err(Error::NoPath)
+        } else if key.is_empty() || self.entry(&key).is_some() {
+            Ok(true)
+        } else {
+            Err(Error::NotFound)
+        };
+        line("read_only", 0, name.to_bytes(), answer.map(u32::from), 0);
         answer
     }
 

@@ -376,6 +376,88 @@ fn set_foreground_window_moves_the_focus_to_the_top_level_window() {
     );
 }
 
+/// `GetForegroundWindow` answers the top window of the one holding the
+/// focus, one line a call: 0 before any is shown, a shown popup, that popup
+/// still while its child holds the focus, a newer popup shown, the first
+/// again once the newer hides, and 0 once the first is destroyed.
+#[test]
+fn get_foreground_window_answers_the_focus_holders_top_window() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let (mut first, mut second) = (0, 0);
+    let mut answers = Vec::new();
+    let lines = debug_lines(|| {
+        answers.push(front.get_foreground_window());
+        first = window(&front);
+        answers.push(front.get_foreground_window());
+        let child = Create {
+            parent: first,
+            ..given(0x5000_0000, [0, 0, 8, 8])
+        };
+        let child = front.create_window(&child, taken);
+        assert_eq!(front.set_focus(child), first);
+        answers.push(front.get_foreground_window());
+        second = made(&front, 0x9000_0000, [0, 0, 0x280, 0x1e0]);
+        answers.push(front.get_foreground_window());
+        assert_eq!(front.show_window(second, 0), 1);
+        answers.push(front.get_foreground_window());
+        assert_eq!(front.destroy_window(first), 1);
+        answers.push(front.get_foreground_window());
+    });
+    assert_eq!(answers, [0, first, first, second, first, 0]);
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("GetForegroundWindow"))
+        .collect();
+    let expected: Vec<String> = answers
+        .iter()
+        .map(|answer| format!("imp.call c=USER32!GetForegroundWindow v={answer:x} by=window"))
+        .collect();
+    assert_eq!(lines, expected);
+}
+
+/// `SetForegroundWindow` gives the focus to the top window of the one it is
+/// handed and answers 1, one line a call: an older popup's child hands that
+/// popup the focus from a newer one, the newer takes it back, and 0 or a
+/// window not here answers 0, the focus kept.
+#[test]
+fn set_foreground_window_gives_the_focus_to_the_top_window() {
+    const GONE: u32 = 0xbad0;
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let (mut first, mut child, mut second) = (0, 0, 0);
+    let (mut answers, mut holders) = (Vec::new(), Vec::new());
+    let lines = debug_lines(|| {
+        first = window(&front);
+        let given_child = Create {
+            parent: first,
+            ..given(0x5000_0000, [0, 0, 8, 8])
+        };
+        child = front.create_window(&given_child, taken);
+        second = made(&front, 0x9000_0000, [0, 0, 0x280, 0x1e0]);
+        assert!(desk.state().window(GONE).is_none());
+        holders.push(desk.state().focus);
+        for handed in [child, second, 0, GONE] {
+            answers.push(front.set_foreground_window(handed));
+            holders.push(desk.state().focus);
+        }
+    });
+    assert_eq!(answers, [1, 1, 0, 0]);
+    assert_eq!(holders, [second, first, second, second, second]);
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("SetForegroundWindow"))
+        .collect();
+    let expected: Vec<String> = [child, second, 0, GONE]
+        .iter()
+        .zip(&answers)
+        .map(|(handed, answer)| {
+            format!("imp.call c=USER32!SetForegroundWindow a={handed:x} v={answer:x} by=window")
+        })
+        .collect();
+    assert_eq!(lines, expected);
+}
+
 /// A framed window's client area starts past its frame and caption, the same
 /// sum `AdjustWindowRect` grows a rectangle by; a popup's starts at its corner.
 #[test]

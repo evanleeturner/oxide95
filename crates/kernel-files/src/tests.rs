@@ -2,12 +2,14 @@
 //! The file fronts and the name matching, held to a target's own answers. `want.rs` is written
 //! from those answers by a script. A difference already told stays out of the plain tests and has
 //! an ignored test of its own, so a later fix shows as that test turning green. The 16-bit trio's
-//! tests, in `sixteen.rs`, are held to the trio's Learn pages instead: no target's run backs them.
+//! tests, in `sixteen.rs`, and `GetFileAttributesA`'s, in `attributes.rs`, are held to their Learn
+//! pages instead: no target's run backs them.
 
 use crate::memory::MemoryFolder;
 use crate::table::{Calls, Errors, FIND_BYTES, Row};
 use crate::{Files, Folder, names};
 
+mod attributes;
 mod sixteen;
 mod walk;
 mod want;

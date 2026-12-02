@@ -23,6 +23,9 @@
 //!   write on one opened to read alone.
 //! - **A seek** before the start fails `BadSeek`; past the end it stands,
 //!   and a write there fills the gap with zeros.
+//! - **Nothing here is read only:** a file or a folder there answers not;
+//!   a name not there fails `NotFound`, one in a folder never given
+//!   `NoPath`.
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -352,6 +355,18 @@ impl Folder for MemoryFolder {
             .remove(&find)
             .map(|_| ())
             .ok_or(Error::BadHandle)
+    }
+
+    fn read_only(&self, name: &CStr) -> Result<bool, Error> {
+        let key = key(name.to_bytes());
+        if !self.has_folder(parent(&key)) {
+            return Err(Error::NoPath);
+        }
+        if self.folders.contains(&key) || self.exists(&key) {
+            Ok(false)
+        } else {
+            Err(Error::NotFound)
+        }
     }
 
     fn fail(&self, code: u32) {
