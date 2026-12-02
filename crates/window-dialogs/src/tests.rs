@@ -65,6 +65,8 @@ static WINDOW_ROW: WindowRow = WindowRow {
         client_to_screen: "a",
         screen_to_client: "a",
         set_focus: "SetFocus",
+        get_foreground_window: "GetForegroundWindow",
+        set_foreground_window: "SetForegroundWindow",
         get_system_metrics: "a",
         def_window_proc: "a",
         peek_message: "a",

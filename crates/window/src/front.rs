@@ -132,6 +132,21 @@ fn next_focus(state: &crate::desk::State, leaving: u32) -> u32 {
         .map_or(0, |row| row.handle)
 }
 
+/// The top-level window `window` sits in: itself for one that is no child,
+/// else its parent's, up the chain; 0 for 0, for a window not here, and for
+/// a child whose parent is not here.
+fn top_level(state: &crate::desk::State, window: u32) -> u32 {
+    let mut at = window;
+    for _ in 0..=state.windows.len() {
+        match state.window(at) {
+            Some(row) if row.style & WS_CHILD != 0 => at = row.parent,
+            Some(_) => return at,
+            None => return 0,
+        }
+    }
+    0
+}
+
 /// Two numbers in one, as a message's `l` carries a size or a point: `low`
 /// in the low 16 bits, `high` in the high 16.
 const fn words(low: i32, high: i32) -> u32 {
@@ -1099,6 +1114,41 @@ impl<'d, S: Screen> Front<'d, S> {
         drop(state);
         self.line(self.file.calls.set_focus, &[window], &[], &[], before);
         before
+    }
+
+    /// `GetForegroundWindow`: the top-level window that holds the focus or
+    /// whose child holds it; 0 while no window holds it. Callers: the game
+    /// file.
+    #[must_use]
+    pub fn get_foreground_window(&self) -> u32 {
+        let state = self.desk.state();
+        let answer = top_level(&state, state.focus);
+        drop(state);
+        self.line(self.file.calls.get_foreground_window, &[], &[], &[], answer);
+        answer
+    }
+
+    /// `SetForegroundWindow`: 1, the focus moved to `window`'s top-level
+    /// window unless that window or one of its children holds it already;
+    /// 0 for a window not here and for a child whose parent is not, the
+    /// focus kept. Callers: the game file.
+    #[must_use]
+    pub fn set_foreground_window(&self, window: u32) -> u32 {
+        let mut state = self.desk.state();
+        let top = top_level(&state, window);
+        if top != 0 && top_level(&state, state.focus) != top {
+            state.focus = top;
+        }
+        drop(state);
+        let answer = u32::from(top != 0);
+        self.line(
+            self.file.calls.set_foreground_window,
+            &[window],
+            &[],
+            &[],
+            answer,
+        );
+        answer
     }
 
     /// `GetSystemMetrics`: indexes 0 and 1 the screen's width and height

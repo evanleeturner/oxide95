@@ -47,6 +47,8 @@ static CALLS: Calls = Calls {
     client_to_screen: "USER32!ClientToScreen",
     screen_to_client: "USER32!ScreenToClient",
     set_focus: "USER32!SetFocus",
+    get_foreground_window: "USER32!GetForegroundWindow",
+    set_foreground_window: "USER32!SetForegroundWindow",
     get_system_metrics: "USER32!GetSystemMetrics",
     def_window_proc: "USER32!DefWindowProcA",
     peek_message: "USER32!PeekMessageA",

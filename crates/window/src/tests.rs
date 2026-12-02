@@ -30,6 +30,8 @@ static CALLS: Calls = Calls {
     client_to_screen: "USER32!ClientToScreen",
     screen_to_client: "USER32!ScreenToClient",
     set_focus: "USER32!SetFocus",
+    get_foreground_window: "USER32!GetForegroundWindow",
+    set_foreground_window: "USER32!SetForegroundWindow",
     get_system_metrics: "USER32!GetSystemMetrics",
     def_window_proc: "USER32!DefWindowProcA",
     peek_message: "USER32!PeekMessageA",
@@ -284,6 +286,94 @@ fn showing_a_window_gives_it_the_focus() {
     assert_eq!(front.set_focus(first), first);
     assert_eq!(front.destroy_window(first), 1);
     assert_eq!(front.set_focus(0), 0);
+}
+
+/// `GetForegroundWindow` answers the top-level window holding the focus,
+/// read up from a child that holds it; 0 before any window and after the
+/// focus is let go.
+#[test]
+fn the_foreground_is_the_top_level_window_that_holds_the_focus() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let lines = debug_lines(|| {
+        let _ = front.get_foreground_window();
+        let first = window(&front);
+        let _ = front.get_foreground_window();
+        let child = front.create_window(
+            &Create {
+                parent: first,
+                ..given(0x5000_0000, [0, 0, 8, 8])
+            },
+            taken,
+        );
+        let _ = front.set_focus(child);
+        let _ = front.get_foreground_window();
+        let _ = front.set_focus(0);
+        let _ = front.get_foreground_window();
+    });
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("Foreground") || line.contains("SetFocus"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!GetForegroundWindow v=0 by=window",
+            "imp.call c=USER32!GetForegroundWindow v=10020 by=window",
+            "imp.call c=USER32!SetFocus a=10022 v=10020 by=window",
+            "imp.call c=USER32!GetForegroundWindow v=10020 by=window",
+            "imp.call c=USER32!SetFocus a=0 v=10022 by=window",
+            "imp.call c=USER32!GetForegroundWindow v=0 by=window",
+        ]
+    );
+}
+
+/// `SetForegroundWindow` moves the focus to a window's top-level window,
+/// a child's parent for a child, leaves it on a child of that window that
+/// holds it, and refuses a window not here; each focus read back by the
+/// next `SetFocus`' answer.
+#[test]
+fn set_foreground_window_moves_the_focus_to_the_top_level_window() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let first = window(&front);
+    let second = made(&front, 0x9000_0000, [0, 0, 0x280, 0x1e0]);
+    let child = front.create_window(
+        &Create {
+            parent: first,
+            ..given(0x5000_0000, [0, 0, 8, 8])
+        },
+        taken,
+    );
+    let lines = debug_lines(|| {
+        let _ = front.set_foreground_window(first);
+        let _ = front.set_focus(child);
+        let _ = front.set_foreground_window(first);
+        let _ = front.set_focus(child);
+        let _ = front.set_foreground_window(0x0bad_0000);
+        let _ = front.set_foreground_window(second);
+        let _ = front.set_focus(second);
+        let _ = front.set_foreground_window(child);
+        let _ = front.set_focus(first);
+    });
+    let lines: Vec<String> = lines
+        .into_iter()
+        .filter(|line| line.contains("Foreground") || line.contains("SetFocus"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!SetForegroundWindow a=10020 v=1 by=window",
+            "imp.call c=USER32!SetFocus a=10024 v=10020 by=window",
+            "imp.call c=USER32!SetForegroundWindow a=10020 v=1 by=window",
+            "imp.call c=USER32!SetFocus a=10024 v=10024 by=window",
+            "imp.call c=USER32!SetForegroundWindow a=bad0000 v=0 by=window",
+            "imp.call c=USER32!SetForegroundWindow a=10022 v=1 by=window",
+            "imp.call c=USER32!SetFocus a=10022 v=10022 by=window",
+            "imp.call c=USER32!SetForegroundWindow a=10024 v=1 by=window",
+            "imp.call c=USER32!SetFocus a=10020 v=10020 by=window",
+        ]
+    );
 }
 
 /// A framed window's client area starts past its frame and caption, the same

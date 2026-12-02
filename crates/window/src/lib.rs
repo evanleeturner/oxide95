@@ -12,28 +12,25 @@
 //! winit, `native::Native`. On the Win32 target, `user32`: no desk at all,
 //! each front the real `USER32`'s call, its windows and queue Wine's own.
 //! `GetUpdateRect`, `UpdateWindow`, `GetMessageA`, `ShowWindowAsync`,
-//! `SetWindowTextA` and `SetRect` have the desk's front alone: their
-//! `user32` fronts come with their first measured run under Wine.
+//! `SetWindowTextA`, `SetRect`, `GetForegroundWindow` and
+//! `SetForegroundWindow` have the desk's front alone, no `user32` front.
 //!
 //! The fit a picture is shown at on a larger surface, [`Fit`], is this
 //! crate's: the drawing crate shows its picture by it, and a host's back
 //! places the pointer by the same rule, through [`PointerFit`].
 //!
-//! The 30 fronts, in [`front::Front`]: windows `RegisterClassA`,
+//! The 32 fronts, in [`front::Front`]: windows `RegisterClassA`,
 //! `CreateWindowExA`, `DestroyWindow`, `FindWindowA`, `LoadIconA`,
 //! `ShowWindow`, `ShowWindowAsync`, `SetWindowTextA`, `SetWindowPos`,
 //! `AdjustWindowRect`, `GetWindowRect`, `SetRect`, `GetWindowLongA`,
-//! `SetWindowLongA`, `ClientToScreen`, `ScreenToClient`, `SetFocus` and
-//! `GetSystemMetrics`;
+//! `SetWindowLongA`, `ClientToScreen`, `ScreenToClient`, `SetFocus`,
+//! `GetForegroundWindow`, `SetForegroundWindow` and `GetSystemMetrics`;
 //! messages `DefWindowProcA`, `PeekMessageA`, `GetMessageA`, `WaitMessage`,
 //! `TranslateMessage`, `DispatchMessageA`, `SendMessageA`, `PostMessageA`,
 //! `PostQuitMessage`, `GetMessageTime`, `GetUpdateRect` and `UpdateWindow`.
 //! Each front's doc names its callers by file: the shell, the game file,
 //! the launcher; a game's rows crate names the files.
 //!
-//! Two names a game imports that no row serves yet have no front, as the
-//! registry's `RegCreateKeyA`: each comes with its first measured caller.
-//! `GetForegroundWindow` and `SetForegroundWindow`.
 //! `GetMessageA` blocks until a message comes, which a page's own thread
 //! cannot do; its front answers the one waiting, and -1 when none waits, a
 //! wall a caller that peeks first never meets. A Worker can wait
@@ -74,7 +71,11 @@
 //! and none to that window's children, theirs unmeasured; meanwhile
 //! `GetUpdateRect` answers its whole client
 //! area, the desk keeping no smaller region and sending no `WM_ERASEBKGND`
-//! for it.
+//! for it; the foreground is the top-level window that holds the focus or
+//! whose child does, the desk keeping none of its own; `SetForegroundWindow`
+//! moves the focus to a window's top-level window for any program, Windows'
+//! rule for which program may take the foreground not kept, and sends no
+//! message, the activation's messages unmeasured under Wine.
 //!
 //! The crate names no game and nothing of any one target, so it builds for
 //! `wasm32-unknown-unknown`; a game's facts live in its rows crate.
