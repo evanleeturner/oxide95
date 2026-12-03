@@ -3,8 +3,7 @@
 //! fails reaches a stand-in for a front over the host's last error (std reads
 //! it when a file write fails), and the stand-in logs only while
 //! [`oxide_logline::writing`] answers false. Unmarked, its line waits on the
-//! lock its own thread holds and the test never ends: run it under a timeout
-//! (LT1 WALL-6, hazard 1; ruling 1869 d).
+//! lock its own thread holds and the test never ends: run it under a timeout.
 
 use std::io::{self, Write};
 use std::path::Path;
