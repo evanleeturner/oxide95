@@ -62,7 +62,11 @@
 //! handed to `TranslateMessage` by [`Screen::character`], so a
 //! back with none posts no character; a key message's scan code is
 //! [`Screen::scan`]'s and every message's `x`, `y` are [`Screen::point`]'s,
-//! each 0 from a back with no keys kept; a command's `l` is 0, as
+//! each 0 from a back with no keys kept; a mouse message's `l` is its own
+//! event's point from the window's corner, not its client origin: a framed
+//! window's frame and caption are not taken off, the desk keeping no
+//! metrics, and a clip is not applied; no double click is made, though a
+//! class asks for them, nor the 2 extra buttons' messages; a command's `l` is 0, as
 //! [`Event::Command`] says; icons
 //! and drawing are another crate's, so an icon is a handle and nothing more;
 //! a shown window's `WM_PAINT` waits on every peek until
@@ -178,11 +182,12 @@ pub enum Event {
     /// a menu item's is 0. It writes no call's line: the program made no call.
     Command { window: u32, id: u16 },
     /// A pointer button went down or up in `window`, `key` its virtual key
-    /// number (1 left, 2 right, 4 middle). It queues nothing: the
-    /// program's pumps ask for key messages alone, and poll the buttons.
+    /// number (1 left, 2 right, 4 middle): the program's `WM_LBUTTONDOWN`
+    /// or `WM_LBUTTONUP`, or the right's or the middle's, at the last
+    /// [`Event::Pointer`]'s point. Any other button queues nothing.
     Button { window: u32, key: u8, down: bool },
-    /// The pointer stands at `x`, `y` on the screen, over `window`. It
-    /// queues nothing.
+    /// The pointer stands at `x`, `y` on the screen, over `window`: the
+    /// program's `WM_MOUSEMOVE`, its point from the window's corner.
     Pointer { window: u32, x: i32, y: i32 },
     /// The pointer moved by `dx`, `dy`, wherever it stands: what a locked
     /// pointer raises. It queues nothing.
