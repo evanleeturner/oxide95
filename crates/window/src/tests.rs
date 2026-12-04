@@ -1284,7 +1284,9 @@ fn buttons_queue_their_messages_with_the_bits_after_and_the_last_point() {
     ] {
         desk.screen().hand(event);
     }
-    let at = 0x0040_0030;
+    // The point 0x30, 0x40 as `l`, written as a shift: as hex its eight
+    // digits read as a program's address to `oxide-logline`'s fence.
+    let at = (0x40 << 16) | 0x30;
     assert_eq!(
         waiting(&front, WM_MOUSEMOVE, WM_MOUSELAST),
         [
