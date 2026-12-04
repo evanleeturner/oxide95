@@ -58,6 +58,11 @@ const WM_PAINT: u32 = 0xf;
 const WM_CLOSE: u32 = 0x10;
 const WM_QUIT: u32 = 0x12;
 const WM_COMMAND: u32 = 0x111;
+const WM_KEYFIRST: u32 = 0x100;
+const WM_MOUSEMOVE: u32 = 0x200;
+const WM_MOUSELAST: u32 = 0x209;
+const VK_SHIFT: u8 = 0x10;
+const VK_CONTROL: u8 = 0x11;
 /// A program's own message number, `WM_USER`.
 const WM_USER: u32 = 0x400;
 /// The test class's procedure, an address as a program gives it.
@@ -1187,6 +1192,194 @@ fn a_command_queues_wm_command_and_writes_no_line_of_its_own() {
         ["imp.call c=USER32!PeekMessageA a=0,0,0,1 o=10020,111,ffff,0,64,0,0 v=1 by=window"]
     );
     assert_eq!(front.translate_message(&command), 0);
+}
+
+/// Each message numbered `first` to `last` waiting, oldest first, as its
+/// `(message, w, l)`. Bounded at 16 turns.
+fn waiting(front: &Front<'_, Page>, first: u32, last: u32) -> Vec<(u32, u32, u32)> {
+    let mut messages = Vec::new();
+    for _ in 0..16 {
+        let Some(message) = front.peek_message(0, first, last, PM_REMOVE) else {
+            break;
+        };
+        messages.push((message.message, message.w, message.l));
+    }
+    messages
+}
+
+/// The pointer queues `WM_MOUSEMOVE` to its window, `l` its point from the
+/// window's corner, x the low word and y the high: a window at 16, 32 has
+/// the screen's 21, 42 at 5, 10, and 15, 31 at -1, -1, each word's 16 bits.
+#[test]
+fn the_pointer_queues_wm_mousemove_its_point_from_the_windows_corner() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let _ = window(&front);
+    let handle = made(&front, 0x9000_0000, [0x10, 0x20, 0x100, 0x80]);
+    desk.screen().frame(0x64);
+    let mut taken = Vec::new();
+    let lines = debug_lines(|| {
+        for (x, y) in [(0x15, 0x2a), (0xf, 0x1f)] {
+            desk.screen().hand(Event::Pointer {
+                window: handle,
+                x,
+                y,
+            });
+            taken.push(front.peek_message(0, WM_MOUSEMOVE, WM_MOUSELAST, PM_REMOVE));
+        }
+    });
+    let moved = |l| {
+        Some(Message {
+            window: handle,
+            message: WM_MOUSEMOVE,
+            w: 0,
+            l,
+            time: 0x64,
+            ..Message::default()
+        })
+    };
+    assert_eq!(taken, [moved(0x000a_0005), moved(0xffff_ffff)]);
+    assert_eq!(
+        lines,
+        [
+            "imp.call c=USER32!PeekMessageA a=0,200,209,1 o=10022,200,0,a0005,64,0,0 v=1 by=window",
+            "imp.call c=USER32!PeekMessageA a=0,200,209,1 o=10022,200,0,ffffffff,64,0,0 v=1 by=window",
+        ]
+    );
+}
+
+/// Each of the 3 buttons queues its down and its up, `w` the buttons
+/// after it with Shift and Ctrl as `MK_` bits, `l` the last move's point; a
+/// fourth button queues nothing.
+#[test]
+fn buttons_queue_their_messages_with_the_bits_after_and_the_last_point() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    let button = |key, down| Event::Button {
+        window: handle,
+        key,
+        down,
+    };
+    let key = |key| Event::Key {
+        window: handle,
+        key,
+        down: true,
+    };
+    for event in [
+        Event::Pointer {
+            window: handle,
+            x: 0x30,
+            y: 0x40,
+        },
+        key(VK_SHIFT),
+        button(1, true),
+        button(2, true),
+        key(VK_CONTROL),
+        button(2, false),
+        button(1, false),
+        button(4, true),
+        button(4, false),
+        button(5, true),
+    ] {
+        desk.screen().hand(event);
+    }
+    // The point 0x30, 0x40 as `l`, written as a shift: as hex its eight
+    // digits read as a program's address to `oxide-logline`'s fence.
+    let at = (0x40 << 16) | 0x30;
+    assert_eq!(
+        waiting(&front, WM_MOUSEMOVE, WM_MOUSELAST),
+        [
+            (WM_MOUSEMOVE, 0, at),
+            (0x201, 5, at),
+            (0x204, 7, at),
+            (0x205, 0xd, at),
+            (0x202, 0xc, at),
+            (0x207, 0x1c, at),
+            (0x208, 0xc, at),
+        ]
+    );
+}
+
+/// A move takes the place of the newest mouse message to its window when
+/// that is a move, a key between them or not, and never of a move before
+/// a press: 4 moves across 3 pumps leave 2, one each side of the press.
+#[test]
+fn a_move_replaces_the_newest_mouse_message_only_when_it_is_a_move() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    let pointer = |at: i32| Event::Pointer {
+        window: handle,
+        x: at,
+        y: at,
+    };
+    let pumps = [
+        vec![
+            pointer(1),
+            Event::Key {
+                window: handle,
+                key: 0x41,
+                down: true,
+            },
+            pointer(2),
+        ],
+        vec![
+            Event::Button {
+                window: handle,
+                key: 1,
+                down: true,
+            },
+            pointer(3),
+        ],
+        vec![pointer(4)],
+    ];
+    for events in pumps {
+        for event in events {
+            desk.screen().hand(event);
+        }
+        desk.pump();
+    }
+    assert_eq!(
+        waiting(&front, WM_KEYFIRST, WM_MOUSELAST),
+        [
+            (WM_KEYFIRST, 0x41, 1),
+            (WM_MOUSEMOVE, 0, 0x0002_0002),
+            (0x201, 1, 0x0002_0002),
+            (WM_MOUSEMOVE, 1, 0x0004_0004),
+        ]
+    );
+}
+
+/// Losing the user's attention lets a held button go with the keys: the
+/// move after it carries no button.
+#[test]
+fn losing_the_users_attention_lets_the_buttons_go() {
+    let desk = Desk::new(Page::new(0x280, 0x1e0));
+    let front = Front::new(&ROW, &desk);
+    let handle = window(&front);
+    for event in [
+        Event::Button {
+            window: handle,
+            key: 1,
+            down: true,
+        },
+        Event::Active {
+            window: handle,
+            active: false,
+        },
+        Event::Pointer {
+            window: handle,
+            x: 5,
+            y: 6,
+        },
+    ] {
+        desk.screen().hand(event);
+    }
+    assert_eq!(
+        waiting(&front, WM_MOUSEMOVE, WM_MOUSELAST),
+        [(0x201, 1, 0), (WM_MOUSEMOVE, 0, 0x0006_0005)]
+    );
 }
 
 /// One whole loop on the page's back: the page hands in a close, the loop
